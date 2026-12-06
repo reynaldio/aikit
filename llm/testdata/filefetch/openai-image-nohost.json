@@ -1,0 +1,8 @@
+{
+  "error": {
+    "code": "invalid_value",
+    "message": "Error while downloading file.",
+    "param": "url",
+    "type": "invalid_request_error"
+  }
+}

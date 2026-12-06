@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": 404,
+    "message": "Cannot fetch content from the provided URL. The URL could not be found. Please double-check the URL for any errors.",
+    "status": "NOT_FOUND"
+  }
+}
