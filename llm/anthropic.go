@@ -37,7 +37,7 @@ func newAnthropic(apiKey string, lg *slog.Logger, opts ...option.RequestOption) 
 
 // splitSystemAndMessages folds "system" turns into the cacheable system prefix and
 // converts the rest into Claude message params (user turns may carry images).
-func splitSystemAndMessages(req Request) (string, []anthropic.MessageParam) {
+func splitSystemAndMessages(req Request) (string, []anthropic.MessageParam, error) {
 	systemText := req.SystemCacheable
 	var msgs []anthropic.MessageParam
 	echoes := anthropicEchoTurns(req)
@@ -67,31 +67,43 @@ func splitSystemAndMessages(req Request) (string, []anthropic.MessageParam) {
 				msgs = append(msgs, anthropic.NewAssistantMessage(blocks...))
 			}
 		default: // "user"
-			blocks := userBlocks(m)
+			blocks, err := userBlocks(m)
+			if err != nil {
+				return "", nil, err
+			}
 			blocks = append(blocks, anthropicToolResults(m.ToolResults)...)
 			if len(blocks) > 0 {
 				msgs = append(msgs, anthropic.NewUserMessage(blocks...))
 			}
 		}
 	}
-	return systemText, msgs
+	return systemText, msgs, nil
 }
 
 // userBlocks builds a user turn's content blocks — images/documents first, then text.
-func userBlocks(m Message) []anthropic.ContentBlockParamUnion {
+func userBlocks(m Message) ([]anthropic.ContentBlockParamUnion, error) {
 	var blocks []anthropic.ContentBlockParamUnion
 	for _, img := range m.Images {
-		blocks = append(blocks, anthropic.NewImageBlockBase64(img.MediaType, img.Base64))
+		if img.URL != "" {
+			blocks = append(blocks, anthropic.NewImageBlock(anthropic.URLImageSourceParam{URL: img.URL}))
+		} else {
+			blocks = append(blocks, anthropic.NewImageBlockBase64(img.MediaType, img.Base64))
+		}
 	}
 	for _, doc := range m.Documents {
-		if doc.MediaType == "application/pdf" {
+		if doc.MediaType != "application/pdf" {
+			return nil, unsupportedFile(ProviderAnthropic, "document type "+doc.MediaType)
+		}
+		if doc.URL != "" {
+			blocks = append(blocks, anthropic.NewDocumentBlock(anthropic.URLPDFSourceParam{URL: doc.URL}))
+		} else {
 			blocks = append(blocks, anthropic.NewDocumentBlock(anthropic.Base64PDFSourceParam{Data: doc.Base64}))
 		}
 	}
 	if m.Content != "" {
 		blocks = append(blocks, anthropic.NewTextBlock(m.Content))
 	}
-	return blocks
+	return blocks, nil
 }
 
 // anthropicProviderData is the Response.ProviderData of a Claude turn with search steps.
@@ -412,9 +424,12 @@ func applyHistoryCache(msgs []anthropic.MessageParam) {
 
 // anthropicParams builds the request body for one chat call. The live path and
 // the batch path both use it, so their bodies match.
-func anthropicParams(model string, maxTokens int, req Request) anthropic.MessageNewParams {
+func anthropicParams(model string, maxTokens int, req Request) (anthropic.MessageNewParams, error) {
 	// Split the request into the (cacheable) system context and the turn messages.
-	systemText, msgs := splitSystemAndMessages(req)
+	systemText, msgs, err := splitSystemAndMessages(req)
+	if err != nil {
+		return anthropic.MessageNewParams{}, err
+	}
 	if req.CacheHistory {
 		applyHistoryCache(msgs)
 	}
@@ -440,7 +455,7 @@ func anthropicParams(model string, maxTokens int, req Request) anthropic.Message
 	if oc, ok := outputConfig(req); ok {
 		params.OutputConfig = oc
 	}
-	return params
+	return params, nil
 }
 
 // maxPauseContinuations caps how many times one call continues a paused turn. A turn
@@ -448,7 +463,10 @@ func anthropicParams(model string, maxTokens int, req Request) anthropic.Message
 const maxPauseContinuations = 5
 
 func (a *anthropicProvider) complete(ctx context.Context, model string, maxTokens int, req Request) (Response, error) {
-	params := anthropicParams(model, maxTokens, req)
+	params, err := anthropicParams(model, maxTokens, req)
+	if err != nil {
+		return Response{}, err
+	}
 
 	// A long search turn can come back as pause_turn. It is not finished: send the
 	// paused content back as it is, and the next reply holds only what is new.

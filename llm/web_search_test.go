@@ -588,7 +588,7 @@ func TestAnthropicEchoFallsBack(t *testing.T) {
 		tc.m.Role, tc.m.Content = "assistant", "rebuilt"
 		// The search here has no result, so it needs tool results right after it.
 		answer := Message{Role: "user", ToolResults: []ToolResult{{ToolCallID: "toolu_1", Content: "ok"}}}
-		_, msgs := splitSystemAndMessages(Request{Messages: []Message{tc.m, answer}, WebSearch: tc.webSearch})
+		_, msgs, _ := splitSystemAndMessages(Request{Messages: []Message{tc.m, answer}, WebSearch: tc.webSearch})
 		raw, _ := json.Marshal(msgs[0])
 		if echoed := strings.Contains(string(raw), "srvtoolu_1"); echoed != tc.wantEcho {
 			t.Errorf("%s: echoed = %v, body %s", name, echoed, raw)
@@ -734,7 +734,7 @@ func TestAnthropicEchoPairing(t *testing.T) {
 		"result's search was trimmed":      {[]Message{lostA, results, b}, []bool{false, false}},
 		"result with no turn before":       {[]Message{b}, []bool{false}},
 	} {
-		_, msgs := splitSystemAndMessages(Request{Messages: tc.msgs, WebSearch: true})
+		_, msgs, _ := splitSystemAndMessages(Request{Messages: tc.msgs, WebSearch: true})
 		var got []bool
 		for _, m := range msgs {
 			if m.Role != anthropic.MessageParamRoleAssistant {

@@ -77,7 +77,7 @@ func abFullRequest() Request {
 func TestAnthropicBatchParamsParity(t *testing.T) {
 	be := newAnthropicBatch("k", nil).(*anthropicBatch)
 	req := abFullRequest()
-	live, err := json.Marshal(anthropicParams("claude-x", 777, req))
+	live, err := json.Marshal(mustParams("claude-x", 777, req))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,8 +124,8 @@ func TestAnthropicNoSystemCache(t *testing.T) {
 	on := abFullRequest()
 	off := abFullRequest()
 	off.NoSystemCache = true
-	a := toMap(anthropicParams("claude-x", 777, on))
-	b := toMap(anthropicParams("claude-x", 777, off))
+	a := toMap(mustParams("claude-x", 777, on))
+	b := toMap(mustParams("claude-x", 777, off))
 	if !sysCached(a) {
 		t.Fatal("flag off: system block lost cache_control")
 	}

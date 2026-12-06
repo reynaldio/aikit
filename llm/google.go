@@ -36,6 +36,7 @@ type geminiPart struct {
 	Text             string                  `json:"text,omitempty"`
 	Thought          bool                    `json:"thought,omitempty"`
 	InlineData       *geminiInline           `json:"inline_data,omitempty"`
+	FileData         *geminiFileData         `json:"fileData,omitempty"`
 	FunctionCall     *geminiFunctionCall     `json:"functionCall,omitempty"`
 	FunctionResponse *geminiFunctionResponse `json:"functionResponse,omitempty"`
 	// ThoughtSignature is Gemini's opaque proof of the model's reasoning. Gemini 3
@@ -155,6 +156,12 @@ type geminiFunctionCall struct {
 type geminiFunctionResponse struct {
 	Name     string         `json:"name"`
 	Response map[string]any `json:"response"`
+}
+
+// geminiFileData is a file the provider downloads from a link.
+type geminiFileData struct {
+	MimeType string `json:"mimeType"`
+	FileURI  string `json:"fileUri"`
 }
 
 type geminiInline struct {
@@ -604,6 +611,14 @@ func geminiEchoesSearch(contents []geminiContent) bool {
 // each round's tool results against the calls that preceded them. Pure and
 // separate from complete so the resolution rules — the part that fails silently
 // and misattributes results — are testable without an HTTP round trip.
+// geminiFilePart sends a link as fileData and base64 as inline_data.
+func geminiFilePart(mt, b64, url string) geminiPart {
+	if url != "" {
+		return geminiPart{FileData: &geminiFileData{MimeType: mt, FileURI: url}}
+	}
+	return geminiPart{InlineData: &geminiInline{MimeType: mt, Data: b64}}
+}
+
 func geminiContents(req Request) ([]geminiContent, error) {
 	var out []geminiContent
 	// prevCalls tracks the most recent preceding assistant turn's ToolCalls, the
@@ -628,10 +643,10 @@ func geminiContents(req Request) ([]geminiContent, error) {
 		}
 		parts := make([]geminiPart, 0, 1+len(m.Images)+len(m.Documents))
 		for _, img := range m.Images {
-			parts = append(parts, geminiPart{InlineData: &geminiInline{MimeType: img.MediaType, Data: img.Base64}})
+			parts = append(parts, geminiFilePart(img.MediaType, img.Base64, img.URL))
 		}
 		for _, doc := range m.Documents {
-			parts = append(parts, geminiPart{InlineData: &geminiInline{MimeType: doc.MediaType, Data: doc.Base64}})
+			parts = append(parts, geminiFilePart(doc.MediaType, doc.Base64, doc.URL))
 		}
 		if m.Content != "" {
 			parts = append(parts, geminiPart{Text: m.Content})

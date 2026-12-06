@@ -43,7 +43,10 @@ func (a *anthropicBatch) limits(batchKind) batchLimits {
 // batch params type. Every field the two types share is copied, except ServiceTier
 // (a different type) and Stream (never set in a batch).
 func (a *anthropicBatch) buildChat(model string, maxTokens int, req Request) ([]byte, error) {
-	p := anthropicParams(model, maxTokens, req)
+	p, err := anthropicParams(model, maxTokens, req)
+	if err != nil {
+		return nil, err
+	}
 	bp := anthropic.MessageBatchNewParamsRequestParams{
 		MaxTokens:     p.MaxTokens,
 		Messages:      p.Messages,
