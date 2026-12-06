@@ -2,13 +2,18 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/anthropics/anthropic-sdk-go"
 )
 
 const testLink = "https://files.test/signed?sig=SECRET"
@@ -202,5 +207,197 @@ func TestBatchResultsScrubLinks(t *testing.T) {
 	res, err := CollectResults(b.Results(context.Background(), id))
 	if err != nil || len(res) != 1 || res[0].Err == nil || strings.Contains(res[0].Err.Error(), "SECRET") {
 		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+}
+
+// fetchCase is one recorded answer: fixture file, provider and HTTP status.
+type fetchCase struct {
+	file   string
+	p      Provider
+	status int
+	grpc   int // Gemini batch code for the same answer
+}
+
+var fetchCases = []fetchCase{
+	{"anthropic-image-404.json", ProviderAnthropic, 400, 0},
+	{"anthropic-pdf-404.json", ProviderAnthropic, 400, 0},
+	{"anthropic-image-nohost.json", ProviderAnthropic, 400, 0},
+	{"gemini-image-404.json", ProviderGoogle, 404, 5},
+	{"gemini-pdf-404.json", ProviderGoogle, 404, 5},
+	{"gemini-image-nohost.json", ProviderGoogle, 400, 3},
+	{"openai-image-404.json", ProviderOpenAI, 400, 0},
+	{"openai-pdf-404.json", ProviderOpenAI, 400, 0},
+	{"openai-image-nohost.json", ProviderOpenAI, 400, 0},
+}
+
+func fetchServer(t *testing.T, c fetchCase) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	body, err := os.ReadFile("testdata/filefetch/" + c.file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return attemptServer(t, func(w http.ResponseWriter, _ int) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(c.status)
+		_, _ = w.Write(body)
+	})
+}
+
+func fetchRouter(p Provider, url string) *router {
+	return &router{
+		providers: map[Provider]provider{p: providerAt(p, url)},
+		profiles:  map[Profile]ModelRef{ProfileChat: {p, testModel[p]}},
+		maxTokens: 100,
+	}
+}
+
+func linkOnly() Request {
+	return Request{Messages: []Message{{Role: "user", Content: "x", Images: []Image{{URL: testLink, MediaType: "image/png"}}}}}
+}
+
+func TestFileFetchFixtures(t *testing.T) {
+	for _, c := range fetchCases {
+		t.Run(c.file, func(t *testing.T) {
+			srv, _ := fetchServer(t, c)
+			r := fetchRouter(c.p, srv.URL)
+			ctx := context.Background()
+
+			// With a link: ErrFileFetch, no text from the provider.
+			_, err := r.Complete(ctx, linkOnly())
+			want := fmt.Sprintf("llm: %s could not fetch a file link (status %d)", c.p, c.status)
+			var pe *ProviderError
+			if !errors.Is(err, ErrFileFetch) || errors.As(err, &pe) || err.Error() != want {
+				t.Fatalf("err = %v, want %q", err, want)
+			}
+
+			// Streaming: the non-2xx comes before the stream starts.
+			req := linkOnly()
+			req.OnEvent = func(StreamEvent) {}
+			_, err = r.Complete(ctx, req)
+			if !errors.Is(err, ErrFileFetch) || strings.Contains(err.Error(), "SECRET") {
+				t.Errorf("stream err = %v", err)
+			}
+
+			// No links: the rule does not run.
+			_, err = r.Complete(ctx, userReq("hi"))
+			if errors.Is(err, ErrFileFetch) || !errors.As(err, &pe) || pe.Status != c.status {
+				t.Errorf("no-link err = %v", err)
+			}
+		})
+	}
+}
+
+func TestFileFetchNoFailover(t *testing.T) {
+	// "404" is a failover keyword, so the Gemini 404 must be checked too.
+	for _, file := range []string{"gemini-image-404.json", "gemini-image-nohost.json", "openai-image-404.json"} {
+		var c fetchCase
+		for _, x := range fetchCases {
+			if x.file == file {
+				c = x
+			}
+		}
+		srv, hits := fetchServer(t, c)
+		fb, fbHits := attemptServer(t, func(w http.ResponseWriter, _ int) { w.WriteHeader(500) })
+		r := fetchRouter(c.p, srv.URL)
+		r.providers[ProviderAnthropic] = providerAt(ProviderAnthropic, fb.URL)
+		r.profiles[ProfileChat] = ModelRef{c.p, testModel[c.p]}
+		r.fallbacks = map[Profile]ModelRef{ProfileChat: {ProviderAnthropic, testModel[ProviderAnthropic]}}
+		_, err := r.Complete(context.Background(), linkOnly())
+		if !errors.Is(err, ErrFileFetch) || hits.Load() != 1 || fbHits.Load() != 0 {
+			t.Errorf("%s: err = %v, primary hits %d, fallback hits %d", file, err, hits.Load(), fbHits.Load())
+		}
+	}
+}
+
+func TestFileFetchGenericBadRequest(t *testing.T) {
+	for _, p := range errorProviders {
+		srv, _ := attemptServer(t, func(w http.ResponseWriter, _ int) {
+			w.WriteHeader(400)
+			_, _ = io.WriteString(w, `{"type":"error","error":{"type":"invalid_request_error","message":"invalid model"}}`)
+		})
+		_, err := fetchRouter(p, srv.URL).Complete(context.Background(), linkOnly())
+		if err == nil || errors.Is(err, ErrFileFetch) {
+			t.Errorf("%s: err = %v", p, err)
+		}
+	}
+	// No rule for DeepSeek or Moonshot.
+	for _, p := range []Provider{ProviderDeepSeek, ProviderMoonshot} {
+		if fileFetchFailed(p, 400, "error while downloading file. unable to download the file") {
+			t.Errorf("%s must have no rule", p)
+		}
+	}
+}
+
+// fetchBatchErr builds the item error each batch adapter makes from the fixture.
+func fetchBatchErr(t *testing.T, c fetchCase) error {
+	t.Helper()
+	body, err := os.ReadFile("testdata/filefetch/" + c.file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var env struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(body, &env); err != nil {
+		t.Fatal(err)
+	}
+	switch c.p {
+	case ProviderAnthropic:
+		var item anthropic.MessageBatchIndividualResponse
+		line := `{"custom_id":"a","result":{"type":"errored","error":{"type":"error","error":` + string(env.Error) + `}}}`
+		if err := json.Unmarshal([]byte(line), &item); err != nil {
+			t.Fatal(err)
+		}
+		e := item.Result.Error.Error
+		return statusError(ProviderAnthropic, anthropicTypeStatus(string(e.Type)), fmt.Errorf("anthropic: %s: %s", e.Type, e.Message))
+	case ProviderGoogle:
+		var g gbLine
+		line := fmt.Sprintf(`{"key":"a","error":{"code":%d,"message":%s}}`, c.grpc, mustField(t, env.Error, "message"))
+		if err := json.Unmarshal([]byte(line), &g); err != nil {
+			t.Fatal(err)
+		}
+		return newGoogleBatch("k", nil).(*googleBatch).parseLine(batchChat, "gemini-3.1-pro", g).err
+	}
+	var item oaiBatchLine
+	line := fmt.Sprintf(`{"custom_id":"a","response":{"status_code":%d,"body":{"error":%s}}}`, c.status, env.Error)
+	if err := json.Unmarshal([]byte(line), &item); err != nil {
+		t.Fatal(err)
+	}
+	return newOpenAIBatch(ProviderOpenAI, "k", "", nil).(*openaiBatch).parseLine(batchChat, "gpt-5.6-luna", item).err
+}
+
+func mustField(t *testing.T, raw json.RawMessage, key string) string {
+	t.Helper()
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	return string(m[key])
+}
+
+func TestFileFetchBatch(t *testing.T) {
+	for _, c := range fetchCases {
+		t.Run(c.file, func(t *testing.T) {
+			f := &fakeBatch{raws: []rawBatchResult{
+				{customID: "a", err: fetchBatchErr(t, c)},
+				{customID: "b", err: statusError(c.p, 400, errors.New("bad input "+testLink))},
+			}}
+			cfg := Config{Profiles: map[Profile]ModelRef{ProfileChat: {c.p, "m"}, ProfileFast: {c.p, "m"}}}
+			b := newFakeBatcher(cfg, c.p, f)
+			id, err := b.SubmitChat(context.Background(), ChatBatch{Items: chatItems(2)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := CollectResults(b.Results(context.Background(), id))
+			if err != nil || len(res) != 2 {
+				t.Fatalf("res = %+v, err = %v", res, err)
+			}
+			if !errors.Is(res[0].Err, ErrFileFetch) || strings.Contains(res[0].Err.Error(), "SECRET") {
+				t.Errorf("fixture item err = %v", res[0].Err)
+			}
+			if errors.Is(res[1].Err, ErrFileFetch) || !strings.Contains(res[1].Err.Error(), "[link]") || strings.Contains(res[1].Err.Error(), "SECRET") {
+				t.Errorf("other item err = %v", res[1].Err)
+			}
+		})
 	}
 }

@@ -125,9 +125,38 @@ func (e *fileFetchError) Error() string {
 }
 func (e *fileFetchError) Is(target error) bool { return target == ErrFileFetch }
 
+// fetchRule is one "could not download the link" answer: provider, HTTP status
+// and a fixed phrase from the provider's message (lower case).
+type fetchRule struct {
+	p      Provider
+	status int
+	phrase string
+}
+
+// Each rule comes from a recorded answer in testdata/filefetch. The batch path
+// runs these on every item error, so each needs both a status and a phrase.
+var fetchRules = []fetchRule{
+	// anthropic-image-404.json, anthropic-pdf-404.json, anthropic-image-nohost.json
+	{ProviderAnthropic, 400, "unable to download the file"},
+	// gemini-image-404.json, gemini-pdf-404.json (a dead link is a 404)
+	{ProviderGoogle, 404, "cannot fetch content from the provided url"},
+	// gemini-image-nohost.json (an unknown host is a 400)
+	{ProviderGoogle, 400, "cannot fetch content from the provided url"},
+	// openai-image-404.json, openai-pdf-404.json, openai-image-nohost.json
+	{ProviderOpenAI, 400, "error while downloading file"},
+}
+
 // fileFetchFailed reports whether a provider error means "could not download
-// a file link". The rules come later; for now nothing matches.
-func fileFetchFailed(p Provider, status int, text string) bool { return false }
+// a file link". Providers without a rule (DeepSeek, Moonshot) never match.
+func fileFetchFailed(p Provider, status int, text string) bool {
+	text = strings.ToLower(text)
+	for _, r := range fetchRules {
+		if r.p == p && r.status == status && strings.Contains(text, r.phrase) {
+			return true
+		}
+	}
+	return false
+}
 
 // mapFileFetch turns a provider "could not fetch" error into a fileFetchError.
 func mapFileFetch(err error) error {
