@@ -322,9 +322,9 @@ func TestGeminiFunctionCallSignatureEchoed(t *testing.T) {
 func TestProviderDataIgnoredByOpenAI(t *testing.T) {
 	data, _ := json.Marshal(geminiProviderData{Provider: ProviderGoogle, Parts: []geminiPart{{Text: "x", ThoughtSignature: "s"}}})
 	msgs := []Message{{Role: "user", Content: "hi"}, {Role: "assistant", Content: "hello", ProviderData: data}}
-	with, _ := json.Marshal(oaiMessages(Request{Messages: msgs}))
+	with, _ := json.Marshal(mustOai(Request{Messages: msgs}))
 	msgs[1].ProviderData = nil
-	without, _ := json.Marshal(oaiMessages(Request{Messages: msgs}))
+	without, _ := json.Marshal(mustOai(Request{Messages: msgs}))
 	if string(with) != string(without) {
 		t.Errorf("ProviderData changed the OpenAI body:\n%s\n%s", with, without)
 	}

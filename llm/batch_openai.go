@@ -55,7 +55,11 @@ func (o *openaiBatch) limits(batchKind) batchLimits {
 }
 
 func (o *openaiBatch) buildChat(model string, maxTokens int, req Request) ([]byte, error) {
-	return json.Marshal(o.p.oaiChatRequest(model, maxTokens, req))
+	r, err := o.p.oaiChatRequest(model, maxTokens, req)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(r)
 }
 
 func (o *openaiBatch) buildEmbed(model, text string, _ EmbedKind, dims int) ([]byte, error) {

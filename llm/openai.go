@@ -265,12 +265,23 @@ func oaiToolResultContent(tr ToolResult) string {
 // the message SHAPE (which turns exist, and in what order) is testable without
 // an HTTP round trip — the ordering rule around tool results is the thing that
 // breaks silently.
-func oaiMessages(req Request) []oaiMessage {
+func oaiMessages(p Provider, req Request) ([]oaiMessage, error) {
 	msgs := make([]oaiMessage, 0, len(req.Messages)+1)
 	if req.SystemCacheable != "" {
 		msgs = append(msgs, oaiMessage{Role: "system", Content: req.SystemCacheable})
 	}
 	for _, m := range req.Messages {
+		// This path takes image links, but no documents.
+		for _, d := range m.Documents {
+			what := "document type " + d.MediaType
+			if d.MediaType == "application/pdf" {
+				what = "PDF"
+				if d.URL != "" {
+					what = "PDF URL"
+				}
+			}
+			return nil, unsupportedFile(p, what)
+		}
 		var toolCalls []oaiToolCall
 		if len(m.ToolCalls) > 0 {
 			toolCalls = make([]oaiToolCall, 0, len(m.ToolCalls))
@@ -304,10 +315,11 @@ func oaiMessages(req Request) []oaiMessage {
 					parts = append(parts, oaiPart{Type: "text", Text: m.Content})
 				}
 				for _, img := range m.Images {
-					parts = append(parts, oaiPart{
-						Type:     "image_url",
-						ImageURL: &oaiImageURL{URL: fmt.Sprintf("data:%s;base64,%s", img.MediaType, img.Base64)},
-					})
+					u := img.URL
+					if u == "" {
+						u = fmt.Sprintf("data:%s;base64,%s", img.MediaType, img.Base64)
+					}
+					parts = append(parts, oaiPart{Type: "image_url", ImageURL: &oaiImageURL{URL: u}})
 				}
 				msgs = append(msgs, oaiMessage{Role: m.Role, Content: parts, ToolCalls: toolCalls})
 			}
@@ -327,13 +339,16 @@ func oaiMessages(req Request) []oaiMessage {
 			})
 		}
 	}
-	return msgs
+	return msgs, nil
 }
 
 func (o *openaiProvider) complete(ctx context.Context, model string, maxTokens int, req Request) (Response, error) {
 	ctx, cancel := withDefaultDeadline(ctx, o.timeout, maxTokens)
 	defer cancel()
-	oaiReq := o.oaiChatRequest(model, maxTokens, req)
+	oaiReq, err := o.oaiChatRequest(model, maxTokens, req)
+	if err != nil {
+		return Response{}, err
+	}
 	if req.OnEvent != nil {
 		oaiReq.Stream = true
 		oaiReq.StreamOptions = &oaiStreamOptions{IncludeUsage: true}
@@ -354,14 +369,18 @@ func (o *openaiProvider) complete(ctx context.Context, model string, maxTokens i
 
 // oaiChatRequest is the non-stream request body: messages, tools, response_format
 // and the right max-tokens field. The live path adds the stream fields after it.
-func (o *openaiProvider) oaiChatRequest(model string, maxTokens int, req Request) oaiRequest {
-	oaiReq := oaiRequest{Model: model, Messages: oaiMessages(req), Tools: oaiTools(req.Tools), ResponseFormat: o.oaiSchemaFormat(req)}
+func (o *openaiProvider) oaiChatRequest(model string, maxTokens int, req Request) (oaiRequest, error) {
+	msgs, err := oaiMessages(o.provider(), req)
+	if err != nil {
+		return oaiRequest{}, err
+	}
+	oaiReq := oaiRequest{Model: model, Messages: msgs, Tools: oaiTools(req.Tools), ResponseFormat: o.oaiSchemaFormat(req)}
 	if usesMaxCompletionTokens(model) {
 		oaiReq.MaxCompletionTokens = maxTokens
 	} else {
 		oaiReq.MaxTokens = maxTokens
 	}
-	return oaiReq
+	return oaiReq, nil
 }
 
 // oaiDecodeResponse turns a non-stream 2xx reply body into a Response. status is

@@ -602,7 +602,7 @@ func TestToolCallInputNeverEmptyPerProvider(t *testing.T) {
 	}
 	// And the outbound path: an assistant turn echoed back with a nil Input must
 	// not serialise as `null` or "".
-	msgs := oaiMessages(Request{Messages: []Message{
+	msgs := mustOai(Request{Messages: []Message{
 		{Role: "assistant", ToolCalls: []ToolCall{{ID: "call_1", Name: "ping"}}},
 	}})
 	if len(msgs) != 1 || len(msgs[0].ToolCalls) != 1 {
@@ -618,7 +618,7 @@ func TestOpenAIToolResultsFollowTheAssistantTurnDirectly(t *testing.T) {
 	// whose tool_calls it answers. The documented shape for answering a round is a
 	// user message with ONLY ToolResults — if that empty user turn is emitted, it
 	// sits between the two and every second-round call fails.
-	msgs := oaiMessages(Request{Messages: []Message{
+	msgs := mustOai(Request{Messages: []Message{
 		{Role: "user", Content: "scan it"},
 		{Role: "assistant", ToolCalls: []ToolCall{{ID: "call_1", Name: "dispatch_scan", Input: json.RawMessage(`{}`)}}},
 		{Role: "user", ToolResults: []ToolResult{{ToolCallID: "call_1", Content: "done"}}},
@@ -647,7 +647,7 @@ func TestOpenAIWireUnchangedWithoutTools(t *testing.T) {
 	// The empty-message suppression must not touch a request that uses no tools:
 	// this branch is additive-only for the existing consumers. A content-less
 	// message with no results is still emitted verbatim.
-	msgs := oaiMessages(Request{
+	msgs := mustOai(Request{
 		SystemCacheable: "sys",
 		Messages: []Message{
 			{Role: "user", Content: "halo"},
