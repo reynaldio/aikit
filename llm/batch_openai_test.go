@@ -420,6 +420,27 @@ func TestOpenAIBatchResults(t *testing.T) {
 	}
 }
 
+// A batch sent with aikit before v0.17.0 holds Chat Completions bodies. Read
+// after an upgrade, they must still decode, not come back empty.
+func TestOpenAIBatchResultsOldChatBodies(t *testing.T) {
+	old := `{"custom_id":"old","response":{"status_code":200,"body":{"id":"chatcmpl-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"hi from v0.16"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":3}}},"error":null}
+`
+	srv, _ := obServer(t, obResultsHandler(false, old+obOutputFile, ""))
+	got := map[string]rawBatchResult{}
+	for r, err := range obBackend(ProviderOpenAI, srv).results(context.Background(), batchChat, "gpt-4o", "b1") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		got[r.customID] = r
+	}
+	if o := got["old"]; o.err != nil || o.resp.Text != "hi from v0.16" || o.resp.InputTokens != 10 || o.resp.OutputTokens != 3 {
+		t.Errorf("old = %+v", o)
+	}
+	if n := got["ok"]; n.err != nil || n.resp.Text != "hello" {
+		t.Errorf("new = %+v", n)
+	}
+}
+
 func TestOpenAIBatchResultsEmbed(t *testing.T) {
 	out := `{"custom_id":"e1","response":{"status_code":200,"body":{"data":[{"index":0,"embedding":[3,4]}],"usage":{"prompt_tokens":9}}},"error":null}
 {"custom_id":"e2","response":{"status_code":200,"body":{"data":[{"index":0,"embedding":[1,0]}]}},"error":null}

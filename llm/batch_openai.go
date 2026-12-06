@@ -375,7 +375,12 @@ func (o *openaiBatch) parseLine(kind batchKind, model string, item oaiBatchLine)
 		return raw
 	}
 	if kind != batchEmbed {
-		if o.p.responses {
+		// A batch sent before v0.17.0 holds Chat Completions bodies; read those as such.
+		var shape struct {
+			Object string `json:"object"`
+		}
+		_ = json.Unmarshal(r.Body, &shape)
+		if o.p.responses && shape.Object != "chat.completion" {
 			raw.resp, raw.err = respDecodeResponse(o.name, model, r.Body, r.StatusCode)
 			return raw
 		}
