@@ -241,6 +241,34 @@ func geminiLineInvocations(body []byte) bool {
 	return json.Unmarshal(body, &r) == nil && r.ToolConfig != nil
 }
 
+// geminiLinkKey ends the key of a chat line whose request has a file link
+// (fileData is only used for links). A dead link comes back as a plain
+// NOT_FOUND item error, so the result needs this mark to map it to ErrFileFetch.
+// It goes after geminiInvocationsKey.
+const geminiLinkKey = ".link"
+
+// geminiLineLink reports whether a chat line's request has a file link.
+func geminiLineLink(body []byte) bool {
+	var r struct {
+		Contents []struct {
+			Parts []struct {
+				FileData *json.RawMessage `json:"fileData"`
+			} `json:"parts"`
+		} `json:"contents"`
+	}
+	if json.Unmarshal(body, &r) != nil {
+		return false
+	}
+	for _, c := range r.Contents {
+		for _, p := range c.Parts {
+			if p.FileData != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (g *googleBatch) submit(ctx context.Context, kind batchKind, model string, lines []batchLine) (string, error) {
 	type jl struct {
 		Key     string          `json:"key"`
@@ -255,8 +283,13 @@ func (g *googleBatch) submit(ctx context.Context, kind batchKind, model string, 
 			if text, ok := embedLineText(l.body); ok {
 				key += "." + strconv.Itoa(estimateTokens(text))
 			}
-		} else if geminiLineInvocations(l.body) {
-			key += geminiInvocationsKey
+		} else {
+			if geminiLineInvocations(l.body) {
+				key += geminiInvocationsKey
+			}
+			if geminiLineLink(l.body) {
+				key += geminiLinkKey
+			}
 		}
 		b, err := json.Marshal(jl{key, l.body})
 		if err != nil {
@@ -488,9 +521,10 @@ func (g *googleBatch) results(ctx context.Context, kind batchKind, model, id str
 func (g *googleBatch) parseLine(kind batchKind, model string, item gbLine) rawBatchResult {
 	raw := rawBatchResult{customID: item.Key}
 	guess := -1
-	invocations := false
+	invocations, link := false, false
 	if kind != batchEmbed {
-		raw.customID, invocations = strings.CutSuffix(item.Key, geminiInvocationsKey)
+		raw.customID, link = strings.CutSuffix(item.Key, geminiLinkKey)
+		raw.customID, invocations = strings.CutSuffix(raw.customID, geminiInvocationsKey)
 	}
 	if kind == batchEmbed {
 		// The key is <customID>.<token guess>. IDs never hold ".".
@@ -501,6 +535,10 @@ func (g *googleBatch) parseLine(kind batchKind, model string, item gbLine) rawBa
 		}
 	}
 	if e := item.Error; e != nil {
+		if link && grpcStatus(e.Code) == 404 {
+			raw.err = &fileFetchError{Provider: ProviderGoogle, Status: 404}
+			return raw
+		}
 		raw.err = statusError(ProviderGoogle, grpcStatus(e.Code), fmt.Errorf("gemini: %s (code %d)", e.Message, e.Code))
 		return raw
 	}

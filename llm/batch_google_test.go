@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -635,5 +636,76 @@ func TestGoogleBatchEmbedThroughCore(t *testing.T) {
 	}
 	if res[0].CustomID != "e-1" || res[0].Response.InputTokens != 4 || !res[0].Response.UsageEstimated {
 		t.Errorf("res[0] = %+v", res[0])
+	}
+}
+
+func TestGoogleBatchLinkKeyAndDeadLink(t *testing.T) {
+	be := newGoogleBatch("k", nil).(*googleBatch)
+	const link = "https://files.test/signed?sig=SECRET"
+	linkReq := Request{Messages: []Message{{Role: "user", Content: "see", Images: []Image{{URL: link, MediaType: "image/png"}}}}}
+	plainReq := Request{Messages: []Message{{Role: "user", Content: "hi"}}}
+	both := linkReq
+	both.Tools = []ToolDef{gsTool}
+	both.WebSearch = true // search plus tools adds toolConfig (invocations)
+	lb, err := be.buildChat("gemini-3.1-pro", 10, linkReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pb, _ := be.buildChat("gemini-3.1-pro", 10, plainReq)
+	bb, err := be.buildChat("gemini-3.1-pro", 10, both)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !geminiLineLink(lb) || geminiLineLink(pb) {
+		t.Errorf("link mark: link %v plain %v", geminiLineLink(lb), geminiLineLink(pb))
+	}
+
+	srv, seen := obServer(t, gbSubmitHandler(`{"name":"batches/abc"}`))
+	lines := []batchLine{{"l", lb}, {"p", pb}, {"b", bb}}
+	if _, err := gbBackend(srv).submit(context.Background(), batchChat, "gemini-3.1-pro", lines); err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, l := range strings.Split(strings.TrimSpace(string(seen()[1].body)), "\n") {
+		var x struct {
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal([]byte(l), &x); err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, x.Key)
+	}
+	if keys[0] != "l.link" || keys[1] != "p" {
+		t.Errorf("keys = %v", keys)
+	}
+	if keys[2] != "b"+geminiInvocationsKey+geminiLinkKey {
+		t.Errorf("both key = %q", keys[2])
+	}
+
+	item := func(key string, code int) gbLine {
+		var x gbLine
+		raw := fmt.Sprintf(`{"key":%q,"error":{"code":%d,"message":"Requested entity was not found. %s"}}`, key, code, link)
+		if err := json.Unmarshal([]byte(raw), &x); err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	r := be.parseLine(batchChat, "m", item("l"+geminiLinkKey, 5))
+	if !errors.Is(r.err, ErrFileFetch) || r.customID != "l" || r.err.Error() != "llm: google could not fetch a file link (status 404)" {
+		t.Errorf("marked: %+v", r)
+	}
+	r = be.parseLine(batchChat, "m", item("b"+geminiInvocationsKey+geminiLinkKey, 5))
+	if !errors.Is(r.err, ErrFileFetch) || r.customID != "b" {
+		t.Errorf("both suffixes: %+v", r)
+	}
+	var pe *ProviderError
+	if r = be.parseLine(batchChat, "m", item("p", 5)); !errors.As(r.err, &pe) || errors.Is(r.err, ErrFileFetch) || r.customID != "p" {
+		t.Errorf("unmarked: %+v", r)
+	}
+	if r = be.parseLine(batchChat, "m", item("l"+geminiLinkKey, 3)); errors.Is(r.err, ErrFileFetch) || !errors.As(r.err, &pe) || r.customID != "l" {
+		t.Errorf("marked, other code: %+v", r)
+	}
+	if strings.Contains(fmt.Sprint(be.parseLine(batchChat, "m", item("l"+geminiLinkKey, 5)).err), "SECRET") {
+		t.Error("link leaked")
 	}
 }
