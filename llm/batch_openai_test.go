@@ -122,33 +122,41 @@ func TestOpenAIBatchUploadAndCreate(t *testing.T) {
 			t.Fatalf("%s: upload = %v, %d lines", name, f, len(lines))
 		}
 		l := lines[0]
-		if l["custom_id"] != "a" || l["method"] != "POST" || l["url"] != "/v1/chat/completions" {
+		wantEP := "/v1/chat/completions"
+		if name == ProviderOpenAI {
+			wantEP = "/v1/responses"
+		}
+		if l["custom_id"] != "a" || l["method"] != "POST" || l["url"] != wantEP {
 			t.Errorf("line = %v", l)
 		}
 		b := l["body"].(map[string]any)
-		if b["model"] != "gpt-4o" || b["max_tokens"] != float64(300) {
-			t.Errorf("body = %v", b)
-		}
 		if _, ok := b["stream"]; ok {
 			t.Error("stream set")
 		}
 		if _, ok := b["stream_options"]; ok {
 			t.Error("stream_options set")
 		}
-		rf, has := b["response_format"].(map[string]any)
 		if name == ProviderOpenAI {
-			js, _ := rf["json_schema"].(map[string]any)
-			if !has || js["strict"] != true {
-				t.Errorf("openai response_format = %v", b["response_format"])
+			if b["model"] != "gpt-4o" || b["max_output_tokens"] != float64(300) || b["store"] != false {
+				t.Errorf("openai body = %v", b)
 			}
-		} else if has {
-			t.Errorf("moonshot got response_format %v", rf)
+			tf, _ := b["text"].(map[string]any)["format"].(map[string]any)
+			if tf["type"] != "json_schema" || tf["strict"] != true {
+				t.Errorf("openai text.format = %v", b["text"])
+			}
+		} else {
+			if b["model"] != "gpt-4o" || b["max_tokens"] != float64(300) {
+				t.Errorf("body = %v", b)
+			}
+			if rf, has := b["response_format"]; has {
+				t.Errorf("moonshot got response_format %v", rf)
+			}
 		}
 		var c map[string]string
 		if err := json.Unmarshal(reqs[1].body, &c); err != nil {
 			t.Fatal(err)
 		}
-		if c["input_file_id"] != "file-in" || c["endpoint"] != "/v1/chat/completions" || c["completion_window"] != "24h" {
+		if c["input_file_id"] != "file-in" || c["endpoint"] != wantEP || c["completion_window"] != "24h" {
 			t.Errorf("create body = %v", c)
 		}
 	}
@@ -321,8 +329,8 @@ func TestOpenAIBatchStatusMapping(t *testing.T) {
 	}
 }
 
-const obOutputFile = `{"custom_id":"ok","response":{"status_code":200,"body":{"choices":[{"message":{"content":"hello","tool_calls":[{"id":"t1","type":"function","function":{"name":"lookup","arguments":"{\"q\":1}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":20,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":4}}}},"error":null}
-{"custom_id":"refused","response":{"status_code":200,"body":{"choices":[{"message":{"content":"","refusal":"no"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":1}}},"error":null}
+const obOutputFile = `{"custom_id":"ok","response":{"status_code":200,"body":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"hello"}]},{"type":"function_call","call_id":"t1","name":"lookup","arguments":"{\"q\":1}"}],"usage":{"input_tokens":20,"output_tokens":5,"input_tokens_details":{"cached_tokens":4}}}},"error":null}
+{"custom_id":"refused","response":{"status_code":200,"body":{"status":"completed","output":[{"type":"message","content":[{"type":"refusal","refusal":"no"}]}],"usage":{"input_tokens":3,"output_tokens":1}}},"error":null}
 {"custom_id":"bad","response":{"status_code":400,"body":{"error":{"message":"bad param"}}},"error":null}
 `
 
@@ -433,7 +441,7 @@ func TestOpenAIBatchResultsEmbed(t *testing.T) {
 // O8
 func TestOpenAIBatchLongLine(t *testing.T) {
 	text := strings.Repeat("x", 500<<10)
-	out := `{"custom_id":"big","response":{"status_code":200,"body":{"choices":[{"message":{"content":"` + text + `"},"finish_reason":"stop"}],"usage":{}}},"error":null}` + "\n"
+	out := `{"custom_id":"big","response":{"status_code":200,"body":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"` + text + `"}]}],"usage":{}}},"error":null}` + "\n"
 	srv, _ := obServer(t, obResultsHandler(false, out, ""))
 	got := obCollect(t, obBackend(ProviderOpenAI, srv).results(context.Background(), batchChat, "m", "b1"))
 	if len(got["big"].resp.Text) != len(text) || got["big"].err != nil {

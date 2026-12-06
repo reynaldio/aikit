@@ -34,6 +34,7 @@ func newOpenAIBatch(name Provider, apiKey, baseURL string, lg *slog.Logger) batc
 	baseURL = strings.TrimRight(baseURL, "/")
 	p := newOpenAI(apiKey, baseURL, 0, lg).(*openaiProvider)
 	p.strictSchema = name == ProviderOpenAI
+	p.responses = name == ProviderOpenAI // batch is real OpenAI only, so the base URL is the default
 	p.name = name
 	return &openaiBatch{name: name, apiKey: apiKey, baseURL: baseURL, http: p.http, p: p, log: lg}
 }
@@ -55,6 +56,13 @@ func (o *openaiBatch) limits(batchKind) batchLimits {
 }
 
 func (o *openaiBatch) buildChat(model string, maxTokens int, req Request) ([]byte, error) {
+	if o.p.responses {
+		r, err := o.p.respRequest(model, maxTokens, req)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(r)
+	}
 	r, err := o.p.oaiChatRequest(model, maxTokens, req)
 	if err != nil {
 		return nil, err
@@ -75,9 +83,12 @@ func (o *openaiBatch) buildEmbed(model, text string, _ EmbedKind, dims int) ([]b
 	}{model, text, "float", dims})
 }
 
-func endpointFor(kind batchKind) string {
-	if kind == batchEmbed {
+func (o *openaiBatch) endpointFor(kind batchKind) string {
+	switch {
+	case kind == batchEmbed:
 		return "/v1/embeddings"
+	case o.p.responses:
+		return "/v1/responses"
 	}
 	return "/v1/chat/completions"
 }
@@ -165,7 +176,7 @@ func (o *openaiBatch) submit(ctx context.Context, kind batchKind, _ string, line
 		URL      string          `json:"url"`
 		Body     json.RawMessage `json:"body"`
 	}
-	endpoint := endpointFor(kind)
+	endpoint := o.endpointFor(kind)
 	var jsonl bytes.Buffer
 	for _, l := range lines {
 		b, err := json.Marshal(jl{l.customID, "POST", endpoint, l.body})
@@ -364,6 +375,10 @@ func (o *openaiBatch) parseLine(kind batchKind, model string, item oaiBatchLine)
 		return raw
 	}
 	if kind != batchEmbed {
+		if o.p.responses {
+			raw.resp, raw.err = respDecodeResponse(o.name, model, r.Body, r.StatusCode)
+			return raw
+		}
 		raw.resp, raw.err = oaiDecodeResponse(o.name, model, r.Body, r.StatusCode)
 		return raw
 	}
