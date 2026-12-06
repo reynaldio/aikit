@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,6 +21,7 @@ type respRequest struct {
 	Tools           []respTool `json:"tools,omitempty"`
 	Text            *respText  `json:"text,omitempty"`
 	MaxOutputTokens int        `json:"max_output_tokens"`
+	Stream          bool       `json:"stream,omitempty"`
 	Store           bool       `json:"store"` // always false: we keep the history ourselves
 }
 
@@ -186,6 +186,13 @@ func respDecodeResponse(p Provider, model string, raw []byte, status int) (Respo
 			calls = append(calls, oaiToolCall{ID: it.CallID, Type: "function", Function: oaiToolCallFunc{Name: it.Name, Arguments: it.Arguments}})
 		}
 	}
+	return respBuild(model, text.String(), refusal.String(), calls, out)
+}
+
+// respBuild maps status and usage of a finished reply onto the Chat Completions
+// values and reuses oaiBuildResponse. The stream path calls it too, with the text
+// and calls it collected from deltas.
+func respBuild(model, text, refusal string, calls []oaiToolCall, out respResponse) (Response, error) {
 	finish := "stop"
 	switch {
 	case out.Status == "incomplete" && out.IncompleteDetails != nil && out.IncompleteDetails.Reason == "max_output_tokens":
@@ -199,7 +206,7 @@ func respDecodeResponse(p Provider, model string, raw []byte, status int) (Respo
 	u.PromptTokens = out.Usage.InputTokens
 	u.CompletionTokens = out.Usage.OutputTokens
 	u.PromptTokensDetails.CachedTokens = out.Usage.InputTokensDetails.CachedTokens
-	return oaiBuildResponse(model, true, text.String(), refusal.String(), finish, calls, u)
+	return oaiBuildResponse(model, true, text, refusal, finish, calls, u)
 }
 
 // completeResponses is complete for the Responses API.
@@ -209,7 +216,8 @@ func (o *openaiProvider) completeResponses(ctx context.Context, model string, ma
 		return Response{}, err
 	}
 	if req.OnEvent != nil {
-		return Response{}, errors.New("openai: responses stream not built yet")
+		body.Stream = true
+		return o.completeResponsesStream(ctx, model, body, req.OnEvent, func() int { return estimateRequestTokens(req) })
 	}
 	res, err := o.postResponses(ctx, body)
 	if err != nil {
@@ -254,4 +262,151 @@ func (o *openaiProvider) postResponses(ctx context.Context, body respRequest) (*
 		return nil, statusError(o.provider(), res.StatusCode, fmt.Errorf("openai: %s (status %d)", msg, res.StatusCode))
 	}
 	return res, nil
+}
+
+// respEvent is one stream event. Only the fields we read are listed.
+type respEvent struct {
+	Type        string `json:"type"`
+	Delta       string `json:"delta"`
+	OutputIndex int    `json:"output_index"`
+	Message     string `json:"message"` // "error" event
+	Item        struct {
+		Type      string `json:"type"`
+		CallID    string `json:"call_id"`
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"item"`
+	Response respResponse `json:"response"`
+}
+
+// completeResponsesStream is complete for a request with OnEvent, read as server-sent
+// events. Same rules as completeStream: text goes to onEvent as it arrives, tool calls
+// are assembled and returned whole in output_index order, and an early end returns the
+// text and a guessed token count (inputGuess is called only then) with io.ErrUnexpectedEOF.
+func (o *openaiProvider) completeResponsesStream(ctx context.Context, model string, body respRequest, onEvent func(StreamEvent), inputGuess func() int) (Response, error) {
+	res, err := o.postResponses(ctx, body)
+	if err != nil {
+		return Response{}, err
+	}
+	defer res.Body.Close()
+
+	var (
+		text, refusal strings.Builder
+		calls         = map[int]*oaiToolCall{}
+		started       = map[int]bool{}
+		ready         = map[int]bool{}
+		seen          bool
+	)
+	partial := func() Response {
+		if !seen {
+			return Response{}
+		}
+		var args strings.Builder
+		for _, i := range sortedKeys(calls) {
+			args.WriteString(calls[i].Function.Arguments)
+		}
+		return Response{
+			Text:           text.String(),
+			InputTokens:    inputGuess(),
+			OutputTokens:   estimateTokens(text.String() + refusal.String() + args.String()),
+			UsageEstimated: true,
+		}
+	}
+	// emit sends an event and reports whether the callback cancelled ctx.
+	emit := func(e StreamEvent) error {
+		onEvent(e)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return readError(ctx, "openai", ctxErr)
+		}
+		return nil
+	}
+	sse := newSSEReader(res.Body)
+	for {
+		payload, err := sse.next()
+		if err == io.EOF {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return partial(), readError(ctx, "openai", ctxErr)
+			}
+			return partial(), transportError(ctx, o.provider(), fmt.Errorf("openai: stream ended before response.completed: %w", io.ErrUnexpectedEOF))
+		}
+		if err != nil {
+			return partial(), transportError(ctx, o.provider(), readError(ctx, "openai", err))
+		}
+		if len(bytes.TrimSpace(payload)) == 0 {
+			continue
+		}
+		var ev respEvent
+		if err := json.Unmarshal(payload, &ev); err != nil {
+			return partial(), fmt.Errorf("openai: decode stream event: %w", err)
+		}
+		seen = true
+		i := ev.OutputIndex
+		switch ev.Type {
+		case "response.output_text.delta":
+			text.WriteString(ev.Delta)
+			if ev.Delta != "" {
+				if err := emit(StreamEvent{Kind: StreamText, Text: ev.Delta}); err != nil {
+					return partial(), err
+				}
+			}
+		case "response.refusal.delta":
+			refusal.WriteString(ev.Delta)
+		case "response.output_item.added":
+			if ev.Item.Type != "function_call" {
+				continue
+			}
+			c := &oaiToolCall{ID: ev.Item.CallID, Type: "function", Function: oaiToolCallFunc{Name: ev.Item.Name, Arguments: ev.Item.Arguments}}
+			calls[i] = c
+			if c.ID != "" && c.Function.Name != "" {
+				started[i] = true
+				if err := emit(StreamEvent{Kind: StreamToolStart, ToolCallID: c.ID, ToolName: c.Function.Name}); err != nil {
+					return partial(), err
+				}
+			}
+		case "response.function_call_arguments.delta":
+			if c := calls[i]; c != nil {
+				c.Function.Arguments += ev.Delta
+			}
+		case "response.output_item.done":
+			c := calls[i]
+			if ev.Item.Type != "function_call" || c == nil {
+				continue
+			}
+			if ev.Item.Arguments != "" {
+				c.Function.Arguments = ev.Item.Arguments
+			}
+			if started[i] && !ready[i] {
+				ready[i] = true
+				if err := emit(StreamEvent{Kind: StreamToolReady, ToolCallID: c.ID, ToolName: c.Function.Name}); err != nil {
+					return partial(), err
+				}
+			}
+		case "response.failed":
+			msg := "response failed"
+			if ev.Response.Error != nil {
+				msg = ev.Response.Error.Message
+			}
+			return partial(), statusError(o.provider(), 0, fmt.Errorf("openai: %s (stream)", msg))
+		case "error":
+			return partial(), statusError(o.provider(), 0, fmt.Errorf("openai: %s (stream)", ev.Message))
+		case "response.completed", "response.incomplete":
+			// A call that started but got no done event still gets its ready.
+			for _, k := range sortedKeys(started) {
+				if !ready[k] {
+					ready[k] = true
+					if err := emit(StreamEvent{Kind: StreamToolReady, ToolCallID: calls[k].ID, ToolName: calls[k].Function.Name}); err != nil {
+						return partial(), err
+					}
+				}
+			}
+			if u := ev.Response.Usage; u.InputTokens == 0 && u.OutputTokens == 0 && o.log != nil {
+				o.log.Warn("llm: stream reply had no usage; tokens reported as 0", "model", model)
+			}
+			ordered := make([]oaiToolCall, 0, len(calls))
+			for _, k := range sortedKeys(calls) {
+				ordered = append(ordered, *calls[k])
+			}
+			return respBuild(model, text.String(), refusal.String(), ordered, ev.Response)
+		}
+	}
 }

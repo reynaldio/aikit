@@ -1,12 +1,16 @@
 package llm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -171,5 +175,122 @@ func TestCustomBaseURLStaysOnChatCompletions(t *testing.T) {
 	p := newOpenAI("k", srv.URL, 0, nil)
 	if _, err := p.complete(context.Background(), "gpt-5.6-luna", 10, Request{Messages: userMsg("x")}); err != nil || path != "/chat/completions" {
 		t.Errorf("path %q err %v", path, err)
+	}
+}
+
+// respStream serves events as SSE (each flushed) and returns a Responses provider.
+func respStream(t *testing.T, logs io.Writer, events ...string) (*openaiProvider, *[]map[string]any) {
+	t.Helper()
+	var bodies []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var b map[string]any
+		_ = json.Unmarshal(raw, &b)
+		bodies = append(bodies, b)
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, e := range events {
+			_, _ = w.Write([]byte("data: " + e + "\n\n"))
+			w.(http.Flusher).Flush()
+		}
+	}))
+	t.Cleanup(srv.Close)
+	p := &openaiProvider{apiKey: "k", baseURL: srv.URL, http: http.DefaultClient, strictSchema: true, responses: true}
+	if logs != nil {
+		p.log = slog.New(slog.NewTextHandler(logs, nil))
+	}
+	return p, &bodies
+}
+
+func rtext(s string) string {
+	b, _ := json.Marshal(s)
+	return `{"type":"response.output_text.delta","delta":` + string(b) + `}`
+}
+
+const rDone = `{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":100,"output_tokens":20,"input_tokens_details":{"cached_tokens":30}}}}`
+
+func rToolAdded(idx int, id, name string) string {
+	return fmt.Sprintf(`{"type":"response.output_item.added","output_index":%d,"item":{"type":"function_call","call_id":%q,"name":%q,"arguments":""}}`, idx, id, name)
+}
+func rArgs(idx int, d string) string {
+	b, _ := json.Marshal(d)
+	return fmt.Sprintf(`{"type":"response.function_call_arguments.delta","output_index":%d,"delta":%s}`, idx, b)
+}
+func rToolDone(idx int, id, name, args string) string {
+	b, _ := json.Marshal(args)
+	return fmt.Sprintf(`{"type":"response.output_item.done","output_index":%d,"item":{"type":"function_call","call_id":%q,"name":%q,"arguments":%s}}`, idx, id, name, b)
+}
+
+func TestResponsesStreamText(t *testing.T) {
+	p, bodies := respStream(t, nil, `{"type":"response.created"}`, rtext("a"), rtext("b"), rDone)
+	var got []string
+	r, err := p.complete(context.Background(), "m", 10, streamReq(collectText(&got)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, []string{"a", "b"}) || r.Text != "ab" || r.InputTokens != 70 || r.CachedTokens != 30 || r.OutputTokens != 20 || r.StopReason != StopEndTurn {
+		t.Errorf("got %v resp %+v", got, r)
+	}
+	if (*bodies)[0]["stream"] != true || (*bodies)[0]["store"] != false {
+		t.Errorf("body = %v", (*bodies)[0])
+	}
+}
+
+func TestResponsesStreamToolsInterleaved(t *testing.T) {
+	p, _ := respStream(t, nil,
+		rToolAdded(0, "c0", "a"), rToolAdded(1, "c1", "b"),
+		rArgs(0, `{"x"`), rArgs(1, `{"y":2}`), rArgs(0, `:1}`),
+		rToolDone(1, "c1", "b", `{"y":2}`), rToolDone(0, "c0", "a", `{"x":1}`), rDone)
+	var evs []string
+	r, err := p.complete(context.Background(), "m", 10, streamReq(func(e StreamEvent) { evs = append(evs, string(e.Kind)+":"+e.ToolCallID) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"tool_start:c0", "tool_start:c1", "tool_ready:c1", "tool_ready:c0"}; !reflect.DeepEqual(evs, want) {
+		t.Errorf("events %v, want %v", evs, want)
+	}
+	if len(r.ToolCalls) != 2 || r.ToolCalls[0].ID != "c0" || string(r.ToolCalls[0].Input) != `{"x":1}` || r.ToolCalls[1].ID != "c1" || r.StopReason != StopToolUse {
+		t.Errorf("resp %+v", r)
+	}
+}
+
+func TestResponsesStreamIncompleteRefusalAndErrors(t *testing.T) {
+	p, _ := respStream(t, nil, rtext("a"), `{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":5,"output_tokens":9}}}`)
+	r, err := p.complete(context.Background(), "m", 10, streamReq(func(StreamEvent) {}))
+	if err != nil || r.StopReason != StopTruncated || r.OutputTokens != 9 {
+		t.Errorf("resp %+v err %v", r, err)
+	}
+
+	p, _ = respStream(t, nil, rtext("part"), `{"type":"response.refusal.delta","delta":"no"}`, rDone)
+	r, err = p.complete(context.Background(), "m", 10, streamReq(func(StreamEvent) {}))
+	var re *RefusalError
+	if !errors.As(err, &re) || re.Explanation != "no" || r.Text != "part" || r.OutputTokens != 20 {
+		t.Errorf("resp %+v err %v", r, err)
+	}
+
+	for _, ev := range []string{
+		`{"type":"response.failed","response":{"status":"failed","error":{"message":"boom"}}}`,
+		`{"type":"error","message":"boom"}`,
+	} {
+		p, _ = respStream(t, nil, rtext("a"), ev)
+		r, err = p.complete(context.Background(), "m", 10, streamReq(func(StreamEvent) {}))
+		var pe *ProviderError
+		if !errors.As(err, &pe) || pe.Status != 0 || !strings.Contains(err.Error(), "boom") || r.Text != "a" {
+			t.Errorf("resp %+v err %v", r, err)
+		}
+	}
+}
+
+func TestResponsesStreamEarlyEndAndNoUsage(t *testing.T) {
+	p, _ := respStream(t, nil, rtext("abcd"))
+	r, err := p.complete(context.Background(), "m", 10, streamReq(func(StreamEvent) {}))
+	if !errors.Is(err, io.ErrUnexpectedEOF) || r.Text != "abcd" || !r.UsageEstimated || r.OutputTokens == 0 || r.InputTokens == 0 {
+		t.Errorf("resp %+v err %v", r, err)
+	}
+
+	var logs bytes.Buffer
+	p, _ = respStream(t, &logs, rtext("a"), `{"type":"response.completed","response":{"status":"completed"}}`)
+	r, err = p.complete(context.Background(), "m", 10, streamReq(func(StreamEvent) {}))
+	if err != nil || r.OutputTokens != 0 || !strings.Contains(logs.String(), "stream reply had no usage") {
+		t.Errorf("resp %+v err %v log %q", r, err, logs.String())
 	}
 }
