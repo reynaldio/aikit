@@ -51,7 +51,7 @@ var timeoutTargets = []timeoutTarget{
 		g.baseURL = url
 		return g
 	}, "gemini-3.1-pro-preview"}, // not flash: one attempt, no thinking-config retries
-	{"openai", openaiJSONReply, func(url string, timeout time.Duration) provider {
+	{"openai", openaiRespReply, func(url string, timeout time.Duration) provider {
 		o := newOpenAI("k", "", timeout, nil).(*openaiProvider)
 		o.baseURL = url // strictSchema stays as for the real OpenAI endpoint
 		return o

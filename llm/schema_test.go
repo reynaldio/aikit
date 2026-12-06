@@ -259,12 +259,15 @@ func openaiServer(t *testing.T, reply string, bodies *[]map[string]any) string {
 	return srv.URL
 }
 
+// openaiRespReply is the same answer in the Responses wire format.
+const openaiRespReply = `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"{\"docType\":\"NATIONAL_ID\",\"docNumber\":\"3171\",\"docDate\":null}"}]}],"usage":{"input_tokens":40,"output_tokens":12}}`
+
 const openaiJSONReply = `{"choices":[{"finish_reason":"stop","message":{"content":"{\"docType\":\"NATIONAL_ID\",\"docNumber\":\"3171\",\"docDate\":null}"}}],"usage":{"prompt_tokens":40,"completion_tokens":12}}`
 
 func TestOpenAISendsStrictResponseFormat(t *testing.T) {
 	var bodies []map[string]any
-	url := openaiServer(t, openaiJSONReply, &bodies)
-	strict := &openaiProvider{apiKey: "k", baseURL: url, http: http.DefaultClient, strictSchema: true}
+	url := openaiServer(t, openaiRespReply, &bodies)
+	strict := &openaiProvider{apiKey: "k", baseURL: url, http: http.DefaultClient, strictSchema: true, responses: true}
 	compat := &openaiProvider{apiKey: "k", baseURL: url, http: http.DefaultClient} // DeepSeek / Moonshot / custom base
 
 	for _, call := range []struct {
@@ -281,15 +284,18 @@ func TestOpenAISendsStrictResponseFormat(t *testing.T) {
 		}
 	}
 
-	rf, _ := bodies[0]["response_format"].(map[string]any)
-	js, _ := rf["json_schema"].(map[string]any)
-	if rf["type"] != "json_schema" || js["strict"] != true || js["name"] != "response" || js["schema"] == nil {
-		t.Errorf("response_format = %v", rf)
+	txt, _ := bodies[0]["text"].(map[string]any)
+	f, _ := txt["format"].(map[string]any)
+	if f["type"] != "json_schema" || f["strict"] != true || f["name"] != "response" || f["schema"] == nil {
+		t.Errorf("text.format = %v", f)
 	}
-	for i, why := range map[int]string{1: "without a schema", 2: "on a compatible backend", 3: "for a schema strict mode rejects"} {
-		if _, ok := bodies[i]["response_format"]; ok {
-			t.Errorf("response_format sent %s", why)
+	for i, why := range map[int]string{1: "without a schema", 3: "for a schema strict mode rejects"} {
+		if _, ok := bodies[i]["text"]; ok {
+			t.Errorf("text sent %s", why)
 		}
+	}
+	if _, ok := bodies[2]["response_format"]; ok {
+		t.Error("response_format sent on a compatible backend")
 	}
 }
 
@@ -350,7 +356,7 @@ func TestOAIStrictSchema(t *testing.T) {
 func TestSchemaFailoverToStrictOpenAI(t *testing.T) {
 	// OpenAI is now an eligible schema fallback when it enforces.
 	var bodies []map[string]any
-	oai := &openaiProvider{apiKey: "k", baseURL: openaiServer(t, openaiJSONReply, &bodies), http: http.DefaultClient, strictSchema: true}
+	oai := &openaiProvider{apiKey: "k", baseURL: openaiServer(t, openaiRespReply, &bodies), http: http.DefaultClient, strictSchema: true, responses: true}
 	r := &router{
 		providers: map[Provider]provider{
 			ProviderAnthropic: &fakeProvider{fail: map[string]error{"opus": errors.New("anthropic: overloaded (status 529)")}},

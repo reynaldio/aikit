@@ -28,8 +28,11 @@ type openaiProvider struct {
 	// with a 400, Moonshot supports it only on some Kimi models, and a custom
 	// OpenAIBaseURL could be any backend. Those stay on the router's JSON check.
 	strictSchema bool
-	log          *slog.Logger // nil = no log
-	name         Provider     // which provider this endpoint is; "" = ProviderOpenAI
+	// responses sends calls to /responses instead of /chat/completions. Same
+	// condition as strictSchema: only OpenAI's own endpoint.
+	responses bool
+	log       *slog.Logger // nil = no log
+	name      Provider     // which provider this endpoint is; "" = ProviderOpenAI
 }
 
 // provider names this endpoint in a *ProviderError.
@@ -53,6 +56,7 @@ func newOpenAI(apiKey, baseURL string, timeout time.Duration, log *slog.Logger) 
 		http:         newProviderHTTPClient(log),
 		timeout:      timeout,
 		strictSchema: baseURL == openaiBaseURL,
+		responses:    baseURL == openaiBaseURL,
 		log:          log,
 	}
 }
@@ -345,6 +349,9 @@ func oaiMessages(p Provider, req Request) ([]oaiMessage, error) {
 func (o *openaiProvider) complete(ctx context.Context, model string, maxTokens int, req Request) (Response, error) {
 	ctx, cancel := withDefaultDeadline(ctx, o.timeout, maxTokens)
 	defer cancel()
+	if o.responses {
+		return o.completeResponses(ctx, model, maxTokens, req)
+	}
 	oaiReq, err := o.oaiChatRequest(model, maxTokens, req)
 	if err != nil {
 		return Response{}, err
