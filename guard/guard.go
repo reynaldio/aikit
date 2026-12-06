@@ -194,6 +194,7 @@ func tooLarge(req llm.Request, l Limits) bool {
 		for _, tr := range m.ToolResults {
 			chars += utf8.RuneCountInString(tr.Content)
 		}
+		// shortcut: a URL item counts 0 bytes (the provider downloads it); count it if links get size hints.
 		for _, d := range m.Documents {
 			docs += base64.StdEncoding.DecodedLen(len(d.Base64))
 		}
