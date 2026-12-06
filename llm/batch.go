@@ -485,6 +485,11 @@ func (b *batcher) SubmitChat(ctx context.Context, cb ChatBatch) (BatchID, error)
 			return "", fmt.Errorf("llm: batch item %d: batch mixes items with and without JSONSchema", i)
 		}
 	}
+	for _, it := range cb.Items {
+		if err := checkFiles(it.Request); err != nil {
+			return "", fmt.Errorf("llm: batch item %q: %w", it.CustomID, err)
+		}
+	}
 	lines := make([]batchLine, len(cb.Items))
 	for i, it := range cb.Items {
 		maxTokens := it.Request.MaxTokens
@@ -493,6 +498,7 @@ func (b *batcher) SubmitChat(ctx context.Context, cb ChatBatch) (BatchID, error)
 		}
 		body, err := be.buildChat(ref.Model, maxTokens, it.Request)
 		if err != nil {
+			err = scrubLinks(err, requestLinks(it.Request))
 			return "", fmt.Errorf("llm: batch item %d: %w", i, err)
 		}
 		lines[i] = batchLine{customID: it.CustomID, body: body}
@@ -637,7 +643,7 @@ func (b *batcher) Results(ctx context.Context, id BatchID) iter.Seq2[BatchResult
 				yield(BatchResult{}, err)
 				return
 			}
-			res := BatchResult{CustomID: raw.customID, Response: raw.resp, Err: raw.err}
+			res := BatchResult{CustomID: raw.customID, Response: raw.resp, Err: scrubAnyLinks(mapFileFetch(raw.err))}
 			res.Response.Provider = p
 			res.Response.Model = model
 			if raw.err == nil {

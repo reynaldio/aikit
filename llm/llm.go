@@ -219,16 +219,26 @@ const (
 
 // Image is an image attached to a user turn for vision (ADR-0008). Base64 is the raw
 // image bytes base64-encoded (no "data:" prefix); MediaType is e.g. "image/jpeg".
+//
+// Set exactly one of Base64 or URL. URL is an HTTPS link that the provider
+// downloads; aikit never opens it. Treat the link as a secret: aikit hides it
+// in errors and logs. Which providers take links is in the README.
 type Image struct {
 	Base64    string
+	URL       string
 	MediaType string
 }
 
 // Document is a document attached to a user turn (ADR-0008). Currently PDFs are sent
 // natively (MediaType "application/pdf"); other formats should be pre-extracted to
 // text by the caller. Base64 is the raw bytes base64-encoded.
+//
+// Set exactly one of Base64 or URL. URL is an HTTPS link that the provider
+// downloads; aikit never opens it. Treat the link as a secret: aikit hides it
+// in errors and logs. Which providers take links is in the README.
 type Document struct {
 	Base64    string
+	URL       string
 	MediaType string
 }
 
@@ -755,12 +765,19 @@ func (r *router) completeOn(ctx context.Context, ref ModelRef, req Request) (Res
 	if synth {
 		req.OnEvent = nil
 	}
+	if err := checkFiles(req); err != nil {
+		return Response{}, err
+	}
 	maxTokens := req.MaxTokens
 	if maxTokens <= 0 {
 		maxTokens = r.maxTokens
 	}
+	links := requestLinks(req)
 	resp, err := p.complete(ctx, ref.Model, maxTokens, req)
 	if err != nil {
+		if len(links) > 0 {
+			err = scrubLinks(mapFileFetch(err), links)
+		}
 		// A refusal, a schema violation and a stream that ended early can all
 		// return a POPULATED Response (partial text + billed tokens) alongside
 		// their error; a transport error returns a zero Response. Stamp such a
@@ -775,6 +792,7 @@ func (r *router) completeOn(ctx context.Context, ref ModelRef, req Request) (Res
 	resp.Provider = ref.Provider
 	resp.Model = ref.Model
 	resp, err = checkJSONReply(resp, req)
+	err = scrubLinks(err, links)
 	if err == nil && synth {
 		if resp.Text != "" {
 			onEvent(StreamEvent{Kind: StreamText, Text: resp.Text})
@@ -889,6 +907,14 @@ func shouldFailover(err error) bool {
 	// its message names the model — which must never be keyword-matched below.
 	if errors.Is(err, ErrSchemaViolation) {
 		return false
+	}
+	// A dead file link fails the same way anywhere; a file this provider cannot
+	// take may work on another one; a bad attachment is the caller's mistake.
+	if errors.Is(err, ErrFileFetch) || errors.Is(err, errBadFile) {
+		return false
+	}
+	if errors.Is(err, ErrUnsupportedFile) {
+		return true
 	}
 	s := strings.ToLower(err.Error())
 	for _, k := range []string{
