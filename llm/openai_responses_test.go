@@ -294,3 +294,13 @@ func TestResponsesStreamEarlyEndAndNoUsage(t *testing.T) {
 		t.Errorf("resp %+v err %v log %q", r, err, logs.String())
 	}
 }
+
+func TestResponsesMaxTokensFloor(t *testing.T) {
+	p, _, bodies := respServer(t, 200, respText1)
+	if _, err := p.complete(context.Background(), "m", 5, Request{Messages: userMsg("x")}); err != nil {
+		t.Fatal(err)
+	}
+	if got := (*bodies)[0]["max_output_tokens"]; got != float64(16) {
+		t.Errorf("max_output_tokens = %v, want 16", got)
+	}
+}

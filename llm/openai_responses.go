@@ -77,6 +77,7 @@ type respFunctionOutput struct {
 // respRequest builds the request body. No item gets an id: with store:false
 // OpenAI cannot look one up.
 func (o *openaiProvider) respRequest(model string, maxTokens int, req Request) (respRequest, error) {
+	maxTokens = max(maxTokens, 16) // the Responses API rejects max_output_tokens below 16
 	out := respRequest{Model: model, Instructions: req.SystemCacheable, Input: []any{}, MaxOutputTokens: maxTokens}
 	for _, m := range req.Messages {
 		var parts []respPart
