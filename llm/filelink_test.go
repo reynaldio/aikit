@@ -236,16 +236,30 @@ func fetchServer(t *testing.T, c fetchCase) (*httptest.Server, *atomic.Int32) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return attemptServer(t, func(w http.ResponseWriter, _ int) {
+	var n atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		// OpenAI must be called on the Responses API, not Chat Completions.
+		if c.p == ProviderOpenAI && r.URL.Path != "/responses" {
+			t.Errorf("%s: OpenAI path = %q, want /responses", c.file, r.URL.Path)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(c.status)
 		_, _ = w.Write(body)
-	})
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &n
 }
 
 func fetchRouter(p Provider, url string) *router {
+	pr := providerAt(p, url)
+	if o, ok := pr.(*openaiProvider); ok {
+		// providerAt gives a custom base URL, which turns the Responses API off.
+		o.strictSchema, o.responses = true, true
+	}
 	return &router{
-		providers: map[Provider]provider{p: providerAt(p, url)},
+		providers: map[Provider]provider{p: pr},
 		profiles:  map[Profile]ModelRef{ProfileChat: {p, testModel[p]}},
 		maxTokens: 100,
 	}
