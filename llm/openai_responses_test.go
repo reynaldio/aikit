@@ -304,3 +304,41 @@ func TestResponsesMaxTokensFloor(t *testing.T) {
 		t.Errorf("max_output_tokens = %v, want 16", got)
 	}
 }
+
+func TestResponsesFailedAndCancelledAreErrors(t *testing.T) {
+	for _, body := range []string{
+		`{"status":"failed"}`,
+		`{"status":"failed","error":{"message":"boom"}}`,
+		`{"status":"cancelled"}`,
+		`{"status":"queued"}`,
+	} {
+		// complete and the batch line both go through respDecodeResponse.
+		p, _, _ := respServer(t, 200, body)
+		_, err := p.complete(context.Background(), "m", 10, Request{Messages: userMsg("x")})
+		var pe *ProviderError
+		if !errors.As(err, &pe) || pe.Status != 0 {
+			t.Errorf("%s: err = %v", body, err)
+		}
+		if _, err := respDecodeResponse(ProviderOpenAI, "m", []byte(body), 200); err == nil {
+			t.Errorf("%s: batch decode gave no error", body)
+		}
+	}
+	p, _, _ := respServer(t, 200, `{"status":"cancelled"}`)
+	_, err := p.complete(context.Background(), "m", 10, Request{Messages: userMsg("x")})
+	if !strings.Contains(err.Error(), "cancelled") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestResponsesStreamBadStatusIsError(t *testing.T) {
+	p, _ := respStream(t, nil, rtext("a"), `{"type":"response.completed","response":{"status":"cancelled"}}`)
+	_, err := p.complete(context.Background(), "m", 10, streamReq(func(StreamEvent) {}))
+	var pe *ProviderError
+	if !errors.As(err, &pe) || !strings.Contains(err.Error(), "cancelled") {
+		t.Errorf("err = %v", err)
+	}
+	p, _ = respStream(t, nil, `{"type":"response.failed","response":{"status":"failed"}}`)
+	if _, err = p.complete(context.Background(), "m", 10, streamReq(func(StreamEvent) {})); !errors.As(err, &pe) {
+		t.Errorf("err = %v", err)
+	}
+}

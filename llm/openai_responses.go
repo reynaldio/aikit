@@ -170,6 +170,9 @@ func respDecodeResponse(p Provider, model string, raw []byte, status int) (Respo
 	if out.Error != nil {
 		return Response{}, statusError(p, 0, fmt.Errorf("openai: %s (status %d)", out.Error.Message, status))
 	}
+	if err := respBadStatus(p, out); err != nil {
+		return Response{}, err
+	}
 	var text, refusal strings.Builder
 	var calls []oaiToolCall
 	for _, it := range out.Output {
@@ -188,6 +191,20 @@ func respDecodeResponse(p Provider, model string, raw []byte, status int) (Respo
 		}
 	}
 	return respBuild(model, text.String(), refusal.String(), calls, out)
+}
+
+// respBadStatus errors on a finished reply whose status is not completed,
+// incomplete or empty (failed, cancelled, queued, ...).
+func respBadStatus(p Provider, out respResponse) error {
+	switch out.Status {
+	case "", "completed", "incomplete":
+		return nil
+	}
+	msg := "response " + out.Status
+	if out.Error != nil && out.Error.Message != "" {
+		msg = out.Error.Message
+	}
+	return statusError(p, 0, fmt.Errorf("openai: %s (status %s)", msg, out.Status))
 }
 
 // respBuild maps status and usage of a finished reply onto the Chat Completions
@@ -406,6 +423,9 @@ func (o *openaiProvider) completeResponsesStream(ctx context.Context, model stri
 			ordered := make([]oaiToolCall, 0, len(calls))
 			for _, k := range sortedKeys(calls) {
 				ordered = append(ordered, *calls[k])
+			}
+			if err := respBadStatus(o.provider(), ev.Response); err != nil {
+				return partial(), err
 			}
 			return respBuild(model, text.String(), refusal.String(), ordered, ev.Response)
 		}
