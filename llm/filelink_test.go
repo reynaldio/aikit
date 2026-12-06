@@ -415,3 +415,31 @@ func TestFileFetchBatch(t *testing.T) {
 		})
 	}
 }
+
+// OpenAI answers a dead link on a stream with HTTP 200 and an "error" event
+// (seen live on 2026-12-06). It must still be ErrFileFetch.
+func TestFileFetchOpenAIStreamErrorEvent(t *testing.T) {
+	ev := `{"type":"error","error":{"message":"Error while downloading file. Upstream status code: 404.","type":"invalid_request_error","param":"url","code":"invalid_value"}}`
+	p, _ := respStream(t, nil, ev)
+	r := &router{
+		providers: map[Provider]provider{ProviderOpenAI: p},
+		profiles:  map[Profile]ModelRef{ProfileChat: {ProviderOpenAI, testModel[ProviderOpenAI]}},
+		maxTokens: 100,
+	}
+	req := linkOnly()
+	req.OnEvent = func(StreamEvent) {}
+	_, err := r.Complete(context.Background(), req)
+	want := "llm: openai could not fetch a file link (status 400)"
+	if !errors.Is(err, ErrFileFetch) || err == nil || err.Error() != want {
+		t.Fatalf("err = %v, want %q", err, want)
+	}
+
+	// Without a link it stays a ProviderError: status 400, not retryable, message kept.
+	req = userReq("hi")
+	req.OnEvent = func(StreamEvent) {}
+	_, err = r.Complete(context.Background(), req)
+	var pe *ProviderError
+	if !errors.As(err, &pe) || pe.Status != 400 || pe.Retryable || !strings.Contains(err.Error(), "Error while downloading file") {
+		t.Errorf("no-link err = %v", err)
+	}
+}

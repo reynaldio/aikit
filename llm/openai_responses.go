@@ -287,8 +287,12 @@ type respEvent struct {
 	Type        string `json:"type"`
 	Delta       string `json:"delta"`
 	OutputIndex int    `json:"output_index"`
-	Message     string `json:"message"` // "error" event
-	Item        struct {
+	Message     string `json:"message"` // "error" event, older shape
+	Error       *struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+	} `json:"error"` // "error" event, as OpenAI sends it
+	Item struct {
 		Type      string `json:"type"`
 		CallID    string `json:"call_id"`
 		Name      string `json:"name"`
@@ -406,7 +410,15 @@ func (o *openaiProvider) completeResponsesStream(ctx context.Context, model stri
 			}
 			return partial(), statusError(o.provider(), 0, fmt.Errorf("openai: %s (stream)", msg))
 		case "error":
-			return partial(), statusError(o.provider(), 0, fmt.Errorf("openai: %s (stream)", ev.Message))
+			// A bad request (e.g. a dead file link) can come as HTTP 200 plus this event.
+			msg, status := ev.Message, 0
+			if ev.Error != nil {
+				msg = ev.Error.Message
+				if ev.Error.Type == "invalid_request_error" {
+					status = 400
+				}
+			}
+			return partial(), statusError(o.provider(), status, fmt.Errorf("openai: %s (stream)", msg))
 		case "response.completed", "response.incomplete":
 			// A call that started but got no done event still gets its ready.
 			for _, k := range sortedKeys(started) {
