@@ -396,10 +396,10 @@ func (o *openaiProvider) oaiChatRequest(model string, maxTokens int, req Request
 func oaiDecodeResponse(p Provider, model string, raw []byte, status int) (Response, error) {
 	var out oaiResponse
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return Response{}, fmt.Errorf("openai: decode response: %w", err)
+		return Response{}, fmt.Errorf("%s: decode response: %w", p, err)
 	}
 	if out.Error != nil {
-		return Response{}, statusError(p, 0, fmt.Errorf("openai: %s (status %d)", out.Error.Message, status))
+		return Response{}, statusError(p, 0, fmt.Errorf("%s: %s (status %d)", p, out.Error.Message, status))
 	}
 	if len(out.Choices) == 0 {
 		return oaiBuildResponse(model, false, "", "", "", nil, out.Usage)

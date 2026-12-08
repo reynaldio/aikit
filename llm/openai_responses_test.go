@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -340,5 +341,79 @@ func TestResponsesStreamBadStatusIsError(t *testing.T) {
 	p, _ = respStream(t, nil, `{"type":"response.failed","response":{"status":"failed"}}`)
 	if _, err = p.complete(context.Background(), "m", 10, streamReq(func(StreamEvent) {})); !errors.As(err, &pe) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestResponsesFailedNotRetried(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"status":"failed","error":{"message":"boom"}}`: "boom",
+		`{"status":"cancelled"}`:                         "cancelled",
+	} {
+		p, paths, _ := respServer(t, 200, body)
+		_, err := p.complete(context.Background(), "m", 10, Request{Messages: userMsg("hi")})
+		var pe *ProviderError
+		if !errors.As(err, &pe) || pe.Status != 0 || pe.Retryable || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v", body, err)
+		}
+		if len(*paths) != 1 {
+			t.Errorf("%s: hits = %d, want 1", body, len(*paths))
+		}
+	}
+}
+
+func TestResponsesStreamFailedNotRetryable(t *testing.T) {
+	p, _ := respStream(t, nil, rtext("a"), `{"type":"response.failed","response":{"error":{"message":"boom"}}}`)
+	_, err := p.complete(context.Background(), "m", 10, streamReq(func(StreamEvent) {}))
+	var pe *ProviderError
+	if !errors.As(err, &pe) || pe.Status != 0 || pe.Retryable || !strings.Contains(err.Error(), "boom") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestResponsesStreamCancelledFromOnEvent(t *testing.T) {
+	p, _ := respStream(t, nil, rtext("first"), rtext("second"), rDone)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var got []string
+	record := collectText(&got)
+	r, err := p.complete(ctx, "m", 10, streamReq(func(ev StreamEvent) { record(ev); cancel() }))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if len(got) != 1 || r.Text != "first" {
+		t.Errorf("events = %q, text = %q", got, r.Text)
+	}
+}
+
+func TestResponsesStreamBodyCut(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		ev := "data: " + rtext("good") + "\n\n"
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Length", strconv.Itoa(len(ev)+4096))
+		_, _ = w.Write([]byte(ev))
+		w.(http.Flusher).Flush()
+		if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+			_ = conn.Close()
+		}
+	}))
+	t.Cleanup(srv.Close)
+	p := &openaiProvider{apiKey: "k", baseURL: srv.URL, http: http.DefaultClient, responses: true}
+	r, err := p.complete(context.Background(), "m", 10, streamReq(func(StreamEvent) {}))
+	var pe *ProviderError
+	if !errors.As(err, &pe) || pe.Status != 0 || !pe.Retryable {
+		t.Fatalf("err = %v", err)
+	}
+	if r.Text != "good" {
+		t.Errorf("Text = %q", r.Text)
+	}
+}
+
+func TestOAIDecodeResponseNamesProvider(t *testing.T) {
+	for _, raw := range []string{`{`, `{"error":{"message":"bad"}}`} {
+		_, err := oaiDecodeResponse(ProviderMoonshot, "m", []byte(raw), 200)
+		if err == nil || !strings.HasPrefix(err.Error(), "moonshot:") {
+			t.Errorf("%s: err = %v", raw, err)
+		}
 	}
 }

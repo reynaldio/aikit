@@ -167,11 +167,12 @@ func respDecodeResponse(p Provider, model string, raw []byte, status int) (Respo
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return Response{}, fmt.Errorf("openai: decode response: %w", err)
 	}
-	if out.Error != nil {
-		return Response{}, statusError(p, 0, fmt.Errorf("openai: %s (status %d)", out.Error.Message, status))
-	}
+	// A failed reply carries its error too; respBadStatus words it and marks it not retryable.
 	if err := respBadStatus(p, out); err != nil {
 		return Response{}, err
+	}
+	if out.Error != nil {
+		return Response{}, statusError(p, 0, fmt.Errorf("openai: %s (status %d)", out.Error.Message, status))
 	}
 	var text, refusal strings.Builder
 	var calls []oaiToolCall
@@ -204,7 +205,8 @@ func respBadStatus(p Provider, out respResponse) error {
 	if out.Error != nil && out.Error.Message != "" {
 		msg = out.Error.Message
 	}
-	return statusError(p, 0, fmt.Errorf("openai: %s (status %s)", msg, out.Status))
+	// The reply finished; sending it again on the same model is not expected to help.
+	return &ProviderError{Provider: p, Status: 0, Retryable: false, Err: fmt.Errorf("openai: %s (status %s)", msg, out.Status)}
 }
 
 // respBuild maps status and usage of a finished reply onto the Chat Completions
@@ -408,7 +410,8 @@ func (o *openaiProvider) completeResponsesStream(ctx context.Context, model stri
 			if ev.Response.Error != nil {
 				msg = ev.Response.Error.Message
 			}
-			return partial(), statusError(o.provider(), 0, fmt.Errorf("openai: %s (stream)", msg))
+			// The reply finished; sending it again on the same model is not expected to help.
+			return partial(), &ProviderError{Provider: o.provider(), Status: 0, Retryable: false, Err: fmt.Errorf("openai: %s (stream)", msg)}
 		case "error":
 			// A bad request (e.g. a dead file link) can come as HTTP 200 plus this event.
 			msg, status := ev.Message, 0

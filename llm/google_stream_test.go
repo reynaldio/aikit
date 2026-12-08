@@ -639,3 +639,22 @@ func TestGeminiNormalModelPathUnchanged(t *testing.T) { // G-esc4
 		t.Errorf("paths = %v", p)
 	}
 }
+
+func TestGeminiStreamCallOnlyHasNoEmptyText(t *testing.T) {
+	f := &gemStreamFake{events: []string{
+		`{"candidates":[{"finishReason":"STOP","content":{"parts":[{"functionCall":{"name":"lookup","args":{"q":"x"}}}]}}]}`,
+	}}
+	g := f.start(t)
+	var id string
+	resp, err := g.complete(context.Background(), "gemini-3.1-pro", 100, streamReq(func(ev StreamEvent) {
+		if ev.Kind == StreamToolStart {
+			id = ev.ToolCallID
+		}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Text != "" || len(resp.ToolCalls) != 1 || id == "" || resp.ToolCalls[0].ID != id {
+		t.Errorf("resp = %+v, event id %q", resp, id)
+	}
+}

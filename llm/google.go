@@ -956,12 +956,17 @@ func (g *googleProvider) sendStream(ctx context.Context, model string, body gemi
 	synthetic := geminiResponse{PromptFeedback: feedback}
 	synthetic.UsageMetadata = usage
 	if sawCandidate {
+		var parts []geminiPart
+		if text.Len() > 0 {
+			parts = append(parts, geminiPart{Text: text.String()})
+		}
+		parts = append(parts, calls...)
 		synthetic.Candidates = append(synthetic.Candidates, struct {
 			Content           geminiContent    `json:"content"`
 			FinishReason      string           `json:"finishReason"`
 			GroundingMetadata *geminiGrounding `json:"groundingMetadata"`
 		}{
-			Content:      geminiContent{Parts: append([]geminiPart{{Text: text.String()}}, calls...)},
+			Content:      geminiContent{Parts: parts},
 			FinishReason: finishReason,
 		})
 	}

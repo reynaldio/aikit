@@ -196,7 +196,7 @@ func (e *embedder) chunkContext(ctx context.Context) (context.Context, context.C
 		return ctx, func() {}
 	}
 	d := e.timeout
-	if d == 0 {
+	if d <= 0 {
 		d = defaultEmbedTimeout
 	}
 	return context.WithTimeout(ctx, d)

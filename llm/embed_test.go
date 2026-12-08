@@ -444,3 +444,14 @@ func TestEmbed_BadVectorShape(t *testing.T) {
 		t.Errorf("uneven: res=%+v err=%v", res, err)
 	}
 }
+
+func TestEmbed_ChunkContextNegativeTimeout(t *testing.T) {
+	e := newTestEmbedder(&fakeEmbedBackend{})
+	e.timeout = -1
+	ctx, cancel := e.chunkContext(context.Background())
+	defer cancel()
+	d, ok := ctx.Deadline()
+	if left := time.Until(d); !ok || left > defaultEmbedTimeout || left < defaultEmbedTimeout-5*time.Second {
+		t.Fatalf("left %v ok %v", left, ok)
+	}
+}
