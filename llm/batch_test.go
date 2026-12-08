@@ -719,3 +719,18 @@ func TestBatchErrorsHideLinks(t *testing.T) {
 		}
 	})
 }
+
+func TestBatchBadModelEscape(t *testing.T) {
+	id := BatchID("openai:chat:gpt%zz:batch_1")
+	if _, _, _, _, err := parseBatchID(id); !errors.Is(err, ErrBadBatchID) {
+		t.Fatalf("parse err = %v", err)
+	}
+	f := &fakeBatch{}
+	b := newFakeBatcher(testCfg(), ProviderOpenAI, f)
+	if _, err := b.Status(context.Background(), id); !errors.Is(err, ErrBadBatchID) {
+		t.Errorf("status err = %v", err)
+	}
+	if f.statusN != 0 {
+		t.Errorf("backend status called %d times", f.statusN)
+	}
+}

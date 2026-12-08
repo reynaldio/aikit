@@ -235,3 +235,23 @@ func TestBatchUsagePassThrough(t *testing.T) { // U10
 		t.Fatalf("calls %v", f.calls)
 	}
 }
+
+func TestBatchUsageItemThenIterError(t *testing.T) {
+	boom := errors.New("boom")
+	f := &fakeBatcher{items: []BatchResult{okItem("a", ProviderOpenAI)}, iterErr: boom}
+	var got []Usage
+	b := WithBatchUsage(f, usageBook(), func(ctx context.Context, u Usage) { got = append(got, u) })
+	var items int
+	var gotErr error
+	for r, err := range b.Results(context.Background(), "openai:chat:m:1") {
+		if err != nil {
+			gotErr = err
+			continue
+		}
+		items++
+		_ = r
+	}
+	if items != 1 || !errors.Is(gotErr, boom) || len(got) != 1 || got[0].CustomID != "a" {
+		t.Fatalf("items=%d err=%v got=%+v", items, gotErr, got)
+	}
+}

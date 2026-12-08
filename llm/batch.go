@@ -446,6 +446,18 @@ func checkLimits(lim batchLimits, lines []batchLine) error {
 	return nil
 }
 
+// checkCustomID checks item i's CustomID and records it in seen.
+func checkCustomID(i int, id string, seen map[string]bool) error {
+	if !validCustomID(id) {
+		return fmt.Errorf("llm: batch item %d: CustomID %q must be 1-64 characters of A-Z, a-z, 0-9, _ and -", i, id)
+	}
+	if seen[id] {
+		return fmt.Errorf("llm: batch item %d: duplicate CustomID %q", i, id)
+	}
+	seen[id] = true
+	return nil
+}
+
 func (b *batcher) SubmitChat(ctx context.Context, cb ChatBatch) (BatchID, error) {
 	ref := b.pickChatModel(cb)
 	if ref.empty() {
@@ -464,13 +476,9 @@ func (b *batcher) SubmitChat(ctx context.Context, cb ChatBatch) (BatchID, error)
 		kind = batchChatJSON
 	}
 	for i, it := range cb.Items {
-		if !validCustomID(it.CustomID) {
-			return "", fmt.Errorf("llm: batch item %d: CustomID %q must be 1-64 characters of A-Z, a-z, 0-9, _ and -", i, it.CustomID)
+		if err := checkCustomID(i, it.CustomID, seen); err != nil {
+			return "", err
 		}
-		if seen[it.CustomID] {
-			return "", fmt.Errorf("llm: batch item %d: duplicate CustomID %q", i, it.CustomID)
-		}
-		seen[it.CustomID] = true
 		r := it.Request
 		if r.Model != nil && !r.Model.empty() && *r.Model != ref {
 			return "", fmt.Errorf("llm: batch item %d: Request.Model differs from the batch model", i)
@@ -542,13 +550,9 @@ func (b *batcher) SubmitEmbed(ctx context.Context, eb EmbedBatch) (BatchID, erro
 	seen := make(map[string]bool, len(eb.Items))
 	lines := make([]batchLine, len(eb.Items))
 	for i, it := range eb.Items {
-		if !validCustomID(it.CustomID) {
-			return "", fmt.Errorf("llm: batch item %d: CustomID %q must be 1-64 characters of A-Z, a-z, 0-9, _ and -", i, it.CustomID)
+		if err := checkCustomID(i, it.CustomID, seen); err != nil {
+			return "", err
 		}
-		if seen[it.CustomID] {
-			return "", fmt.Errorf("llm: batch item %d: duplicate CustomID %q", i, it.CustomID)
-		}
-		seen[it.CustomID] = true
 		if it.Text == "" {
 			return "", fmt.Errorf("llm: batch item %d: text is empty", i)
 		}
@@ -598,6 +602,11 @@ func (b *batcher) Status(ctx context.Context, id BatchID) (BatchStatus, error) {
 	if err != nil {
 		return BatchStatus{}, err
 	}
+	return b.status(ctx, be, pid)
+}
+
+// status asks the backend under a deadline and scrubs links from the batch error.
+func (b *batcher) status(ctx context.Context, be batchBackend, pid string) (BatchStatus, error) {
 	ctx, cancel := b.withDeadline(ctx)
 	defer cancel()
 	st, err := be.status(ctx, pid)
@@ -624,7 +633,7 @@ func (b *batcher) Results(ctx context.Context, id BatchID) iter.Seq2[BatchResult
 			yield(BatchResult{}, err)
 			return
 		}
-		st, err := b.Status(ctx, id)
+		st, err := b.status(ctx, be, pid)
 		if err != nil {
 			yield(BatchResult{}, err)
 			return

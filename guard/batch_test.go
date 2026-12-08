@@ -179,3 +179,52 @@ func TestWrapBatcherNilAndDisabledInner(t *testing.T) { // W7
 		t.Error("disabled inner should be returned as is")
 	}
 }
+
+func TestWrapBatcherNoSystemMessage(t *testing.T) {
+	f := &fakeBatcher{enabled: true}
+	b := WrapBatcher(f, Options{})
+	_, err := b.SubmitChat(context.Background(), llm.ChatBatch{Items: []llm.ChatItem{
+		{CustomID: "a", Request: llm.Request{Messages: []llm.Message{{Role: "user", Content: "hi"}}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := f.gotChat.Items[0].Request.Messages
+	if len(m) != 2 || m[0].Role != "system" || m[0].Content != DataRule || m[1].Content != "hi" {
+		t.Errorf("messages = %+v", m)
+	}
+}
+
+// With only SystemCacheable set, DataRule is appended to it and no system message is added.
+func TestWrapBatcherSystemCacheableOnly(t *testing.T) {
+	f := &fakeBatcher{enabled: true}
+	b := WrapBatcher(f, Options{})
+	_, err := b.SubmitChat(context.Background(), llm.ChatBatch{Items: []llm.ChatItem{
+		{CustomID: "a", Request: llm.Request{SystemCacheable: "cached", Messages: []llm.Message{{Role: "user", Content: "hi"}}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := f.gotChat.Items[0].Request
+	if r.SystemCacheable != "cached\n\n"+DataRule || len(r.Messages) != 1 || r.Messages[0].Role != "user" {
+		t.Errorf("request = %+v", r)
+	}
+}
+
+func TestWrapBatcherIgnoresTurn(t *testing.T) {
+	f := &fakeBatcher{enabled: true}
+	sink := &fakeSink{}
+	b := WrapBatcher(f, Options{Audit: sink})
+	ctx := BeginTurn(context.Background())
+	req := llm.Request{Messages: []llm.Message{{Role: "user", Content: fenced(SourceFile, "ref-1")}}}
+	_, err := b.SubmitChat(ctx, llm.ChatBatch{Items: []llm.ChatItem{{CustomID: "a", Request: req}, {CustomID: "b", Request: req}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.blocks) != 2 {
+		t.Errorf("audit calls = %d, want 2 (one per item, not once per Turn)", len(sink.blocks))
+	}
+	if TurnFrom(ctx).Suspected() {
+		t.Error("the Turn must not be touched by a batch")
+	}
+}

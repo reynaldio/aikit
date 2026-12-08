@@ -305,10 +305,14 @@ func TestFileFetchNoFailover(t *testing.T) {
 	// "404" is a failover keyword, so the Gemini 404 must be checked too.
 	for _, file := range []string{"gemini-image-404.json", "gemini-image-nohost.json", "openai-image-404.json"} {
 		var c fetchCase
+		found := false
 		for _, x := range fetchCases {
 			if x.file == file {
-				c = x
+				c, found = x, true
 			}
+		}
+		if !found {
+			t.Fatalf("no fetchCases entry for %s", file)
 		}
 		srv, hits := fetchServer(t, c)
 		fb, fbHits := attemptServer(t, func(w http.ResponseWriter, _ int) { w.WriteHeader(500) })

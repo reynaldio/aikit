@@ -392,7 +392,7 @@ func TestAnthropicBatchCancel(t *testing.T) {
 
 // A10
 func TestAnthropicBatchThroughCore(t *testing.T) {
-	srv, seen := abServer(t, func(w http.ResponseWriter, r *http.Request, n int) {
+	srv, _ := abServer(t, func(w http.ResponseWriter, r *http.Request, n int) {
 		switch {
 		case r.Method == "POST":
 			_, _ = w.Write([]byte(abBatchJSON))
@@ -426,5 +426,23 @@ func TestAnthropicBatchThroughCore(t *testing.T) {
 	if res[0].CustomID != "ok" || res[0].Response.Text != "hello" || res[0].Response.Provider != ProviderAnthropic || res[0].Response.Model != "claude-x" {
 		t.Errorf("res[0] = %+v", res[0])
 	}
-	_ = seen
+}
+
+func TestAnthropicBatchStatusRetries503(t *testing.T) {
+	srv, seen := abServer(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		if n == 0 {
+			w.Header().Set("retry-after-ms", "1")
+			w.WriteHeader(503)
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"api_error","message":"down"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(abBatchJSON))
+	})
+	st, err := abBackend(srv).status(context.Background(), "msgbatch_1")
+	if err != nil || st.State != BatchRunning {
+		t.Fatalf("status = %+v, %v", st, err)
+	}
+	if n := len(seen()); n != 2 {
+		t.Errorf("hits = %d, want 2", n)
+	}
 }
