@@ -585,4 +585,4 @@ Steps:
       (`include: ["reasoning.encrypted_content"]`); size hint for URL items in guard.
 - [ ] Commit: `docs(llm): file links, ErrFileFetch, OpenAI Responses API`.
 - [ ] Final whole-branch Opus review, fix wave, then finish the branch (merge + tag `v0.17.0` only with
-      the owner's go-ahead) and tell the owner: switchboard can pin v0.17.0.
+      the owner's go-ahead) and tell the owner v0.17.0 is out.

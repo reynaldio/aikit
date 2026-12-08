@@ -2,12 +2,12 @@
 
 Date: 2026-12-06
 Status: approved design (owner, 2026-12-06)
-Asked for by: switchboard handoff "send images and PDFs by link (URL), and report could not fetch the link"
+Asked for by: a user request, "send images and PDFs by link (URL), and report could not fetch the link"
 Target release: v0.17.0 (one release, everything below)
 
 ## Why
 
-A large inline file costs callers several times its size in memory. dossio will send large
+A large inline file costs callers several times its size in memory. Apps may send large
 files as short-lived HTTPS links; the provider downloads the file. aikit passes the link on and
 never opens it. Today the OpenAI adapter also drops documents without an error.
 
@@ -170,7 +170,7 @@ Fetch errors and secrecy:
 - One live check before release with real keys: OpenAI plain, stream, tool loop, schema, inline
   PDF, PDF link, image link; Anthropic and Gemini PDF link; one dead link per provider → `ErrFileFetch`.
 
-## Release notes for switchboard
+## Release notes
 
 v0.17.0 has all of it: `URL` on `Image` / `Document`, every adapter above, batch, `ErrFileFetch`,
 `ErrUnsupportedFile`, OpenAI on the Responses API (OpenAI PDF links included).
