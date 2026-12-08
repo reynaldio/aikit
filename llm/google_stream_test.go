@@ -642,7 +642,7 @@ func TestGeminiNormalModelPathUnchanged(t *testing.T) { // G-esc4
 
 func TestGeminiStreamCallOnlyHasNoEmptyText(t *testing.T) {
 	f := &gemStreamFake{events: []string{
-		`{"candidates":[{"finishReason":"STOP","content":{"parts":[{"functionCall":{"name":"lookup","args":{"q":"x"}}}]}}]}`,
+		`{"candidates":[{"finishReason":"STOP","content":{"parts":[{"functionCall":{"name":"lookup","args":{"q":"x"}},"thoughtSignature":"sig"}]}}]}`,
 	}}
 	g := f.start(t)
 	var id string
@@ -656,5 +656,12 @@ func TestGeminiStreamCallOnlyHasNoEmptyText(t *testing.T) {
 	}
 	if resp.Text != "" || len(resp.ToolCalls) != 1 || id == "" || resp.ToolCalls[0].ID != id {
 		t.Errorf("resp = %+v, event id %q", resp, id)
+	}
+	// The saved turn must hold the call part only, no empty text part.
+	var pd struct {
+		Parts []map[string]any `json:"parts"`
+	}
+	if err := json.Unmarshal(resp.ProviderData, &pd); err != nil || len(pd.Parts) != 1 || pd.Parts[0]["functionCall"] == nil {
+		t.Errorf("ProviderData = %s (err %v), want only the call part", resp.ProviderData, err)
 	}
 }
