@@ -679,3 +679,36 @@ func TestBatchEnabled(t *testing.T) {
 		t.Fatal("not enabled")
 	}
 }
+
+func TestBatchErrorsHideLinks(t *testing.T) {
+	leak := errors.New("fetch https://files.test/signed?sig=SECRET&x=1 failed")
+	id := makeBatchID(ProviderAnthropic, batchChat, "m", "p1")
+	t.Run("results iterator", func(t *testing.T) {
+		b := newFakeBatcher(testCfg(), ProviderAnthropic, &fakeBatch{iterErr: leak})
+		for _, err := range b.Results(context.Background(), id) {
+			if err != nil && strings.Contains(err.Error(), "SECRET") {
+				t.Fatal("link leaked in Results iterator error")
+			}
+		}
+	})
+	f := &fakeBatch{statuses: []BatchStatus{{State: BatchFailed, Err: leak}}}
+	b := newFakeBatcher(testCfg(), ProviderAnthropic, f)
+	t.Run("status", func(t *testing.T) {
+		st, err := b.Status(context.Background(), id)
+		if err != nil || st.Err == nil || strings.Contains(st.Err.Error(), "SECRET") {
+			t.Fatal("link leaked in Status, or no error")
+		}
+	})
+	t.Run("results failed", func(t *testing.T) {
+		n := 0
+		for _, err := range b.Results(context.Background(), id) {
+			n++
+			if err == nil || strings.Contains(err.Error(), "SECRET") {
+				t.Fatal("link leaked in Results failed error")
+			}
+		}
+		if n != 1 {
+			t.Fatal("no error yielded")
+		}
+	})
+}

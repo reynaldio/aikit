@@ -600,7 +600,11 @@ func (b *batcher) Status(ctx context.Context, id BatchID) (BatchStatus, error) {
 	}
 	ctx, cancel := b.withDeadline(ctx)
 	defer cancel()
-	return be.status(ctx, pid)
+	st, err := be.status(ctx, pid)
+	if st.Err != nil {
+		st.Err = scrubAnyLinks(st.Err)
+	}
+	return st, err
 }
 
 func (b *batcher) Cancel(ctx context.Context, id BatchID) error {
@@ -631,7 +635,7 @@ func (b *batcher) Results(ctx context.Context, id BatchID) iter.Seq2[BatchResult
 				yield(BatchResult{}, errors.New("llm: batch failed"))
 				return
 			}
-			yield(BatchResult{}, fmt.Errorf("llm: batch failed: %w", st.Err))
+			yield(BatchResult{}, scrubAnyLinks(fmt.Errorf("llm: batch failed: %w", st.Err)))
 			return
 		case BatchDone:
 		default:
@@ -640,7 +644,7 @@ func (b *batcher) Results(ctx context.Context, id BatchID) iter.Seq2[BatchResult
 		}
 		for raw, err := range be.results(ctx, kind, model, pid) {
 			if err != nil {
-				yield(BatchResult{}, err)
+				yield(BatchResult{}, scrubAnyLinks(err))
 				return
 			}
 			res := BatchResult{CustomID: raw.customID, Response: raw.resp, Err: scrubAnyLinks(mapFileFetch(raw.err))}

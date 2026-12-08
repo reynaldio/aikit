@@ -443,3 +443,47 @@ func TestFileFetchOpenAIStreamErrorEvent(t *testing.T) {
 		t.Errorf("no-link err = %v", err)
 	}
 }
+
+func TestScrubLinksEscapedForms(t *testing.T) {
+	l := "https://files.test/a/b?sig=SECRET&x=1"
+	forms := []string{
+		l,
+		strings.ReplaceAll(l, "&", "&amp;"),
+		strings.ReplaceAll(l, "/", `\/`),
+		strings.ReplaceAll(l, "&", `&`),
+		strings.ReplaceAll(strings.ReplaceAll(l, "/", `\/`), "&", `&`),
+	}
+	for _, f := range forms {
+		got := scrubLinks(errors.New("fetch "+f+" failed"), []string{l}).Error()
+		if got != "fetch [link] failed" {
+			t.Errorf("form not scrubbed: %q", got)
+		}
+	}
+	// A link with no & has equal forms; it must still work.
+	got := scrubLinks(errors.New("x https://f.test/a?sig=SECRET y"), []string{"https://f.test/a?sig=SECRET"}).Error()
+	if got != "x [link] y" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestScrubAnyLinksCaseAndEscapedSlash(t *testing.T) {
+	for _, s := range []string{`HTTPS://FILES.TEST/x?sig=SECRET`, `https:\/\/files.test\/x?sig=SECRET`} {
+		got := scrubAnyLinks(errors.New("bad " + s + " end")).Error()
+		if got != "bad [link] end" {
+			t.Errorf("got %q", got)
+		}
+	}
+}
+
+func TestScrubAnyLinksKeepsKind(t *testing.T) {
+	err := scrubAnyLinks(fmt.Errorf("get https://files.test/x?sig=SECRET: %w", ErrFileFetch))
+	if !errors.Is(err, ErrFileFetch) || strings.Contains(err.Error(), "SECRET") {
+		t.Errorf("sentinel or scrub lost: %v", err)
+	}
+	pe := &ProviderError{Provider: ProviderOpenAI, Status: 502, Retryable: true, Err: errors.New("https://files.test/x?sig=SECRET")}
+	var got *ProviderError
+	err = scrubAnyLinks(pe)
+	if !errors.As(err, &got) || got.Status != 502 || !got.Retryable || strings.Contains(err.Error(), "SECRET") {
+		t.Errorf("provider error not kept: %v", err)
+	}
+}

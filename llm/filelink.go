@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -79,12 +80,29 @@ func scrubLinks(err error, links []string) error {
 	}
 	s := err.Error()
 	for _, l := range links {
-		s = strings.ReplaceAll(s, l, "[link]")
+		for _, f := range linkForms(l) {
+			s = strings.ReplaceAll(s, f, "[link]")
+		}
 	}
 	return rebuildScrubbed(err, s)
 }
 
-var anyLinkRE = regexp.MustCompile(`https?://[^\s"'<>]+`)
+// linkForms is l as it may show in error text: plain, HTML-escaped and
+// JSON-escaped. Longest first, without duplicates.
+func linkForms(l string) []string {
+	slash := strings.ReplaceAll(l, "/", `\/`)
+	forms := []string{
+		l,
+		strings.ReplaceAll(l, "&", "&amp;"),
+		slash,
+		strings.ReplaceAll(l, "&", `\u0026`),
+		strings.ReplaceAll(slash, "&", `\u0026`),
+	}
+	sort.SliceStable(forms, func(i, j int) bool { return len(forms[i]) > len(forms[j]) })
+	return slices.Compact(forms)
+}
+
+var anyLinkRE = regexp.MustCompile(`(?i)https?:(?:\\?/){2}[^\s"'<>]+`)
 
 // scrubAnyLinks hides every http(s) link in err's text. Batch results have no
 // request at hand, so it cannot look for exact links.
