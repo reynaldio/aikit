@@ -685,10 +685,17 @@ func TestBatchErrorsHideLinks(t *testing.T) {
 	id := makeBatchID(ProviderAnthropic, batchChat, "m", "p1")
 	t.Run("results iterator", func(t *testing.T) {
 		b := newFakeBatcher(testCfg(), ProviderAnthropic, &fakeBatch{iterErr: leak})
+		n := 0
 		for _, err := range b.Results(context.Background(), id) {
-			if err != nil && strings.Contains(err.Error(), "SECRET") {
-				t.Fatal("link leaked in Results iterator error")
+			if err != nil {
+				n++
+				if strings.Contains(err.Error(), "SECRET") {
+					t.Fatal("link leaked in Results iterator error")
+				}
 			}
+		}
+		if n != 1 {
+			t.Fatal("no error yielded")
 		}
 	})
 	f := &fakeBatch{statuses: []BatchStatus{{State: BatchFailed, Err: leak}}}

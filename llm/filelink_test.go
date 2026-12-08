@@ -450,8 +450,8 @@ func TestScrubLinksEscapedForms(t *testing.T) {
 		l,
 		strings.ReplaceAll(l, "&", "&amp;"),
 		strings.ReplaceAll(l, "/", `\/`),
-		strings.ReplaceAll(l, "&", `&`),
-		strings.ReplaceAll(strings.ReplaceAll(l, "/", `\/`), "&", `&`),
+		strings.ReplaceAll(l, "&", `\u0026`),
+		strings.ReplaceAll(strings.ReplaceAll(l, "/", `\/`), "&", `\u0026`),
 	}
 	for _, f := range forms {
 		got := scrubLinks(errors.New("fetch "+f+" failed"), []string{l}).Error()
