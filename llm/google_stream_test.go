@@ -665,3 +665,66 @@ func TestGeminiStreamCallOnlyHasNoEmptyText(t *testing.T) {
 		t.Errorf("ProviderData = %s (err %v), want only the call part", resp.ProviderData, err)
 	}
 }
+
+// --- PDF by link (fileData): Gemini omits promptTokenCount ---
+
+// Recorded from gemini-3.5-flash on 2026-12-09 with a one-page PDF as fileData:
+// no promptTokenCount or promptTokensDetails, only the total. Prompt = 732-9-135 = 588.
+const gemUsageFileData = `"usageMetadata":{"candidatesTokenCount":9,"totalTokenCount":732,"thoughtsTokenCount":135,"serviceTier":"standard"}`
+
+func TestGeminiUsageFileDataPlain(t *testing.T) {
+	var out geminiResponse
+	if err := json.Unmarshal([]byte(`{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}],`+gemUsageFileData+`}`), &out); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := geminiBuildResponse("gemini-3.5-flash", out, false)
+	if err != nil || resp.InputTokens != 588 || resp.OutputTokens != 144 || resp.CachedTokens != 0 {
+		t.Fatalf("resp = %+v, err = %v", resp, err)
+	}
+}
+
+func TestGeminiUsageInput(t *testing.T) {
+	for _, tc := range []struct {
+		u    geminiUsage
+		want int
+	}{
+		{geminiUsage{PromptTokenCount: 542, CandidatesTokenCount: 9, ThoughtsTokenCount: 70, TotalTokenCount: 621}, 542}, // inline: reported count wins
+		{geminiUsage{CandidatesTokenCount: 9, ThoughtsTokenCount: 135, TotalTokenCount: 732}, 588},                       // fileData: from the total
+		{geminiUsage{CandidatesTokenCount: 9, ToolUsePromptTokenCount: 50, TotalTokenCount: 659}, 600},                   // tool-use prompt is not input
+		{geminiUsage{CachedContentTokenCount: 100, CandidatesTokenCount: 10, TotalTokenCount: 610}, 500},                 // cache excluded
+		{geminiUsage{PromptTokenCount: 10, CachedContentTokenCount: 30}, 0},                                              // clamp
+		{geminiUsage{}, 0},
+	} {
+		if got := tc.u.input(); got != tc.want {
+			t.Errorf("%+v: input = %d, want %d", tc.u, got, tc.want)
+		}
+	}
+}
+
+func TestGeminiStreamUsageFileData(t *testing.T) {
+	f := &gemStreamFake{events: []string{
+		`{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}],` + gemUsageFileData + `}`,
+	}}
+	g := f.start(t)
+	resp, err := g.complete(context.Background(), "gemini-3.5-flash", 100, streamReq(func(StreamEvent) {}))
+	if err != nil || resp.InputTokens != 588 || resp.OutputTokens != 144 || resp.UsageEstimated {
+		t.Fatalf("resp = %+v, err = %v", resp, err)
+	}
+}
+
+func TestGeminiPartialUsageFileData(t *testing.T) {
+	f := &gemStreamFake{events: []string{
+		`{"candidates":[{"content":{"parts":[{"text":"hello"}]}}],` + gemUsageFileData + `}`,
+		gemText("never read"),
+	}, hold: true}
+	g := f.start(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	resp, err := g.complete(ctx, "gemini-3.5-flash", 100, streamReq(cancelOn(1, cancel)))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if resp.InputTokens != 588 || resp.UsageEstimated {
+		t.Errorf("resp = %+v", resp)
+	}
+}

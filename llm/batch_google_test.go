@@ -434,6 +434,11 @@ const gbOutput = `{"key":"ok","response":{"candidates":[{"content":{"parts":[{"t
 {"key":"bad","error":{"code":400,"message":"nope"}}
 `
 
+// gbPDFLink is a chat result for a PDF sent by link (fileData): Gemini sends no
+// promptTokenCount, only the total (recorded usage, 2026-12-09). Prompt = 732-9-135.
+const gbPDFLink = `{"key":"pdflink","response":{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"candidatesTokenCount":9,"totalTokenCount":732,"thoughtsTokenCount":135}}}
+`
+
 const gbBatchWithFile = `{"state":"JOB_STATE_SUCCEEDED","output":{"responsesFile":"files/out1"}}`
 
 func gbResultsHandler(batch, out string) func(http.ResponseWriter, *http.Request, int) {
@@ -454,10 +459,13 @@ func TestGoogleBatchResults(t *testing.T) {
 		`{"state":"JOB_STATE_SUCCEEDED","output":{"fileName":"files/out1"}}`,
 		`{"name":"batches/abc","metadata":{"output":{"responsesFile":"files/out1"}}}`,
 	} {
-		srv, seen := obServer(t, gbResultsHandler(batch, gbOutput))
+		srv, seen := obServer(t, gbResultsHandler(batch, gbOutput+gbPDFLink))
 		got := obCollect(t, gbBackend(srv).results(context.Background(), batchChat, "gemini-3.1-flash-lite", "batches/abc"))
 		if got["ok"].resp.Text != "hello" || got["ok"].resp.InputTokens != 10 || got["ok"].resp.OutputTokens != 3 || got["ok"].err != nil {
 			t.Errorf("%s: ok = %+v", batch, got["ok"])
+		}
+		if p := got["pdflink"]; p.err != nil || p.resp.InputTokens != 588 || p.resp.OutputTokens != 144 {
+			t.Errorf("pdflink = %+v", p)
 		}
 		if len(got["fn"].resp.ToolCalls) != 1 || got["fn"].resp.ToolCalls[0].Name != "get" {
 			t.Errorf("fn = %+v", got["fn"])

@@ -389,19 +389,34 @@ type geminiThinkingConfig struct {
 	ThinkingLevel  string `json:"thinkingLevel,omitempty"`
 }
 
+type geminiUsage struct {
+	PromptTokenCount        int `json:"promptTokenCount"`
+	CandidatesTokenCount    int `json:"candidatesTokenCount"`
+	CachedContentTokenCount int `json:"cachedContentTokenCount"`
+	ThoughtsTokenCount      int `json:"thoughtsTokenCount"`
+	ToolUsePromptTokenCount int `json:"toolUsePromptTokenCount"`
+	TotalTokenCount         int `json:"totalTokenCount"`
+}
+
+// input is the prompt tokens minus cached ones, never below 0. Gemini leaves
+// promptTokenCount out when a document is sent by link (fileData), but the total
+// still counts it, so the prompt is the total minus the other parts.
+func (u geminiUsage) input() int {
+	prompt := u.PromptTokenCount
+	if prompt == 0 {
+		prompt = u.TotalTokenCount - u.CandidatesTokenCount - u.ThoughtsTokenCount - u.ToolUsePromptTokenCount
+	}
+	return max(prompt-u.CachedContentTokenCount, 0)
+}
+
 type geminiResponse struct {
 	Candidates []struct {
 		Content           geminiContent    `json:"content"`
 		FinishReason      string           `json:"finishReason"`
 		GroundingMetadata *geminiGrounding `json:"groundingMetadata"`
 	} `json:"candidates"`
-	UsageMetadata struct {
-		PromptTokenCount        int `json:"promptTokenCount"`
-		CandidatesTokenCount    int `json:"candidatesTokenCount"`
-		CachedContentTokenCount int `json:"cachedContentTokenCount"`
-		ThoughtsTokenCount      int `json:"thoughtsTokenCount"`
-	} `json:"usageMetadata"`
-	Error *struct {
+	UsageMetadata geminiUsage `json:"usageMetadata"`
+	Error         *struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
 	} `json:"error"`
@@ -755,13 +770,9 @@ func geminiBuildResponse(model string, out geminiResponse, invocations bool) (Re
 		stopReason = geminiStopReason(out.Candidates[0].FinishReason, len(toolCalls) > 0)
 	}
 	cached := out.UsageMetadata.CachedContentTokenCount
-	input := out.UsageMetadata.PromptTokenCount - cached // exclude cache from input (Anthropic-style)
-	if input < 0 {
-		input = 0
-	}
 	resp := Response{
 		Text:        text.String(),
-		InputTokens: input,
+		InputTokens: out.UsageMetadata.input(), // excludes cache (Anthropic-style)
 		// Thought tokens are billed as output — count them so the usage ledger's
 		// cost math stays honest when a Gemini model does think.
 		OutputTokens: out.UsageMetadata.CandidatesTokenCount + out.UsageMetadata.ThoughtsTokenCount,
@@ -850,7 +861,7 @@ func (g *googleProvider) sendStream(ctx context.Context, model string, body gemi
 		r.WebSearchRequests, r.Citations = geminiWebSearch(turn, grounding, body.ToolConfig != nil)
 		if usage != (geminiResponse{}.UsageMetadata) {
 			r.CachedTokens = usage.CachedContentTokenCount
-			r.InputTokens = usage.PromptTokenCount - usage.CachedContentTokenCount
+			r.InputTokens = usage.input()
 		} else {
 			r.InputTokens = inputGuess()
 			r.UsageEstimated = true
