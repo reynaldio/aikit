@@ -102,7 +102,7 @@ func (a *anthropicBatch) submit(ctx context.Context, _ batchKind, _ string, line
 }
 
 func (a *anthropicBatch) status(ctx context.Context, id string) (BatchStatus, error) {
-	b, err := a.client.Messages.Batches.Get(ctx, id)
+	b, err := a.client.Messages.Batches.Get(ctx, id, anthropic.MessageBatchGetParams{})
 	if err != nil {
 		return BatchStatus{}, anthropicError(ctx, err)
 	}
@@ -166,6 +166,6 @@ func (a *anthropicBatch) results(ctx context.Context, _ batchKind, model, id str
 }
 
 func (a *anthropicBatch) cancel(ctx context.Context, id string) error {
-	_, err := a.client.Messages.Batches.Cancel(ctx, id)
+	_, err := a.client.Messages.Batches.Cancel(ctx, id, anthropic.MessageBatchCancelParams{})
 	return anthropicError(ctx, err)
 }

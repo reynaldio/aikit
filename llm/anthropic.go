@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
@@ -18,6 +19,7 @@ import (
 // context to cut cost — high leverage given Nathan injects memory every turn.
 type anthropicProvider struct {
 	client anthropic.Client
+	log    *slog.Logger // nil = no log
 }
 
 func newAnthropic(apiKey string, lg *slog.Logger, opts ...option.RequestOption) provider {
@@ -32,7 +34,7 @@ func newAnthropic(apiKey string, lg *slog.Logger, opts ...option.RequestOption) 
 		option.WithHTTPClient(newProviderHTTPClient(lg)),
 		option.WithMaxRetries(0),
 	}
-	return &anthropicProvider{client: anthropic.NewClient(append(base, opts...)...)}
+	return &anthropicProvider{client: anthropic.NewClient(append(base, opts...)...), log: lg}
 }
 
 // splitSystemAndMessages folds "system" turns into the cacheable system prefix and
@@ -455,6 +457,10 @@ func anthropicParams(model string, maxTokens int, req Request) (anthropic.Messag
 	if oc, ok := outputConfig(req); ok {
 		params.OutputConfig = oc
 	}
+	// Only fast is sent, so a standard request keeps its exact body and its cache.
+	if req.Speed == SpeedFast {
+		params.Speed = anthropic.MessageNewParamsSpeedFast
+	}
 	return params, nil
 }
 
@@ -462,7 +468,35 @@ func anthropicParams(model string, maxTokens int, req Request) (anthropic.Messag
 // still paused after that comes back as StopTruncated.
 const maxPauseContinuations = 5
 
+// complete runs the call. Fast mode has its own rate limit: a fast call that gets a
+// 429 before anything was billed or any text went out is run once more at standard
+// speed on the same model. That is not failover, so NoFallback does not stop it.
 func (a *anthropicProvider) complete(ctx context.Context, model string, maxTokens int, req Request) (Response, error) {
+	if req.Speed != SpeedFast {
+		return a.completeOnce(ctx, model, maxTokens, req)
+	}
+	sent := false
+	if onEvent := req.OnEvent; onEvent != nil {
+		req.OnEvent = func(ev StreamEvent) {
+			if ev.Kind == StreamText {
+				sent = true
+			}
+			onEvent(ev)
+		}
+	}
+	r, err := a.completeOnce(withNo429Retry(ctx), model, maxTokens, req)
+	var pe *ProviderError
+	if err == nil || sent || hasUsage(r) || !errors.As(err, &pe) || pe.Status != http.StatusTooManyRequests {
+		return r, err
+	}
+	if a.log != nil {
+		a.log.Warn("llm: fast 429, retrying standard", "model", model)
+	}
+	req.Speed = ""
+	return a.completeOnce(ctx, model, maxTokens, req)
+}
+
+func (a *anthropicProvider) completeOnce(ctx context.Context, model string, maxTokens int, req Request) (Response, error) {
 	params, err := anthropicParams(model, maxTokens, req)
 	if err != nil {
 		return Response{}, err
@@ -622,6 +656,13 @@ func (a *anthropicProvider) stream(ctx context.Context, params anthropic.Message
 		n++
 		if ev.Type == "message_delta" {
 			sawDelta = true
+			// Accumulate does not copy usage.speed from message_delta.
+			if f, ok := ev.Usage.JSON.ExtraFields["speed"]; ok {
+				var sp anthropic.UsageSpeed
+				if json.Unmarshal([]byte(f.Raw()), &sp) == nil && sp != "" {
+					msg.Usage.Speed = sp
+				}
+			}
 		}
 		if onEvent != nil {
 			for _, out := range anthropicEvents(&msg, ev) {
@@ -901,5 +942,13 @@ func anthropicUsage(u anthropic.Usage) Response {
 		CachedTokens:      int(u.CacheReadInputTokens),
 		CacheWriteTokens:  int(u.CacheCreationInputTokens),
 		WebSearchRequests: int(u.ServerToolUse.WebSearchRequests),
+		Speed:             anthropicSpeed(u.Speed),
 	}
+}
+
+func anthropicSpeed(s anthropic.UsageSpeed) Speed {
+	if s == "" {
+		return SpeedStandard
+	}
+	return Speed(s)
 }

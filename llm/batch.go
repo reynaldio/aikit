@@ -489,6 +489,9 @@ func (b *batcher) SubmitChat(ctx context.Context, cb ChatBatch) (BatchID, error)
 		if r.OnEvent != nil {
 			return "", fmt.Errorf("llm: batch item %d: OnEvent is not allowed in a batch", i)
 		}
+		if r.Speed == SpeedFast {
+			return "", fmt.Errorf("%w: batch item %d: fast speed is not available in a batch", ErrBatchUnsupported, i)
+		}
 		if (len(r.JSONSchema) > 0) != (kind == batchChatJSON) {
 			return "", fmt.Errorf("llm: batch item %d: batch mixes items with and without JSONSchema", i)
 		}

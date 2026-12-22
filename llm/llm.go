@@ -137,6 +137,14 @@ const (
 	EffortMax    Effort = "max"
 )
 
+// Speed is the output speed of an Anthropic call. Empty means standard.
+type Speed string
+
+const (
+	SpeedStandard Speed = "standard"
+	SpeedFast     Speed = "fast"
+)
+
 // ToolDef declares a tool the model may call. Schema is the JSON Schema of the
 // input object — the whole schema, which each adapter reshapes as its provider
 // requires.
@@ -319,6 +327,12 @@ type Request struct {
 	// Effort tunes deliberation vs cost for this call. Empty = the provider's default
 	// (Claude's is "high"). Providers without an effort knob ignore it.
 	Effort Effort
+	// Speed asks for Anthropic fast mode (SpeedFast). Anthropic only; other providers
+	// ignore it. Use fast only on a model that has fast mode (claude-opus-5-5 today),
+	// or the provider answers 400. A fast call that gets a 429 before any text went
+	// out is retried once at standard speed on the same model, even with NoFallback.
+	// Failover to another model drops it. Batches refuse SpeedFast.
+	Speed Speed
 	// JSONSchema constrains the reply to a JSON schema (structured outputs), so a
 	// malformed shape is impossible rather than merely unlikely — worth it wherever a
 	// downstream invariant depends on the fields being present. Nil = free-form text.
@@ -467,6 +481,9 @@ type Response struct {
 	// and its calls match ToolCalls, it is sent instead of Content and ToolCalls. On
 	// Anthropic the search steps must also pair up with the turns around them.
 	ProviderData []byte
+	// Speed is the speed the answering call ran at. Anthropic: from usage.speed
+	// (SpeedStandard when the reply leaves it empty). Other providers: empty.
+	Speed Speed
 }
 
 // hasUsage reports whether the reply carries anything billed: a token count or a search.
@@ -725,6 +742,7 @@ func (r *router) complete(ctx context.Context, req Request, t *streamTracker) (R
 		fb = r.fallbackRef(ref, req)
 	}
 	if !fb.empty() {
+		req.Speed = "" // fb is never ref, and fast mode belongs to one model
 		if resp2, err2 := r.completeOn(ctx, fb, req); err2 == nil {
 			// r.log is nil for a router built as a struct literal (e.g. in tests) rather
 			// than via New, which always resolves a non-nil default. Guard defensively so

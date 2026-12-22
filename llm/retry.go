@@ -51,7 +51,7 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		res, err := t.base.RoundTrip(r)
 
 		// 2. Success or not retryable: hand back untouched (a 2xx body is never read).
-		if err == nil && !retryableStatus(res.StatusCode) {
+		if err == nil && (!retryableStatus(res.StatusCode) || res.StatusCode == http.StatusTooManyRequests && no429Retry(ctx)) {
 			return res, nil
 		}
 
@@ -141,6 +141,20 @@ func withNoRetry(ctx context.Context) context.Context {
 
 func noRetry(ctx context.Context) bool {
 	v, _ := ctx.Value(noRetryKey{}).(bool)
+	return v
+}
+
+type no429RetryKey struct{}
+
+// withNo429Retry marks ctx so the retry transport hands a 429 back at once. Other
+// failures are retried as usual. A fast Anthropic call uses it: its fallback is a
+// standard call right away, not a wait.
+func withNo429Retry(ctx context.Context) context.Context {
+	return context.WithValue(ctx, no429RetryKey{}, true)
+}
+
+func no429Retry(ctx context.Context) bool {
+	v, _ := ctx.Value(no429RetryKey{}).(bool)
 	return v
 }
 

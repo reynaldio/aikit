@@ -153,6 +153,30 @@ apply. Providers without an effort knob ignore `Effort`.
 > timeout cut off any longer reply; a caller that relied on that cutoff should now pass
 > a deadline.
 
+### Fast mode (Anthropic)
+
+```go
+resp, err := c.Complete(ctx, llm.Request{
+    Model:    &llm.ModelRef{Provider: llm.ProviderAnthropic, Model: "claude-opus-5-5"},
+    Speed:    llm.SpeedFast,
+    Messages: []llm.Message{{Role: "user", Content: "…"}},
+})
+// resp.Speed is the speed the answer actually ran at: SpeedFast or SpeedStandard.
+```
+
+- Only `SpeedFast` is sent (`"speed":"fast"`). A standard or empty `Speed` leaves the
+  request body exactly as before, so its prompt cache still hits. Changing speed misses
+  the cache.
+- Use fast only on a model that has it (claude-opus-5-5 today); otherwise Anthropic
+  answers 400. Fast costs more (on Opus 5.5, 2x standard); aikit only reports the speed.
+- **Busy fast mode.** Fast mode has its own rate limit. A fast call that gets a 429
+  before any text went out is sent once more at standard speed on the same model, at
+  once (no 429 back-off on the fast try), and `resp.Speed` is `SpeedStandard`. This is
+  not failover, so it also runs with `NoFallback`. Other errors take the normal path.
+- Failover to another model drops `Speed`.
+- Batches refuse `SpeedFast` with `ErrBatchUnsupported`.
+- Other providers ignore `Speed` and leave `resp.Speed` empty.
+
 ### Tool calling
 
 `Complete` runs **one** round. Declare tools, run whatever the model asks for,
